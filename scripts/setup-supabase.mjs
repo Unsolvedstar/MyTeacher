@@ -210,7 +210,6 @@ async function main() {
   const url = `https://${ref}.supabase.co`;
   setEnv('SUPABASE_URL', url);
   setEnv('SUPABASE_PUBLISHABLE_KEY', pub.api_key);
-  dropToken();
   await saveEnv();
   console.log(`   SUPABASE_URL=${url}`);
   console.log(`   SUPABASE_PUBLISHABLE_KEY=${pub.api_key}`);
@@ -267,6 +266,15 @@ async function main() {
     if (r.status !== 0) throw new Error('Copying the data stopped. Run "npm run push-to-supabase -- --email ' + email + '" to try again; it skips what is already online.');
   }
 
+  const partial = args.includes('--skip-account') || args.includes('--skip-data');
+  if (partial && !process.env.SUPABASE_ACCESS_TOKEN && getEnv('SUPABASE_ACCESS_TOKEN')) {
+    console.log(`
+The project is ready. The access token stays in .env until the rest is done:
+run "npm run setup-supabase" again (no options) to make your account and copy your data.`);
+    return;
+  }
+  dropToken();
+  await saveEnv();
   console.log(`
 All set. Supabase is ready, and start.bat now uses it (it asks you to sign in).
 
