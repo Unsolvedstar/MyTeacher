@@ -13,6 +13,7 @@
     "open": "node server.js --open",
     "test": "node --test test/",
     "import": "node scripts/import-book.mjs",
+    "setup-supabase": "node scripts/setup-supabase.mjs",
     "push-to-supabase": "node scripts/push-to-supabase.mjs",
     "vendor": "node scripts/vendor.mjs",
     "postinstall": "node scripts/vendor.mjs",
