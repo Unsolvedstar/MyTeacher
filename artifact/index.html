@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Teacher</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<style>
+/* VOICE everyday study tool: calm, direct, built for short evening sessions
+   IDEA a transit map of the degree: each module is a station on its year's line
+   PICTURE the route map, stations filling in as modules move from to-do to studying to passed
+   COLOUR navy ground #0b1433, blue #3b4fd8 Year 2, teal #4fc1c6 Year 3, red #e8452c carry-over, yellow #f7e463 for "studying now"
+   TYPE Red Hat Display 800 for titles and figures + Red Hat Text for reading
+   LAYOUT laptop: slim bar with timer, finding as title, full-width map, then due cards beside the study log; phone: stacked, map runs vertically */
+:root{color-scheme:dark;--bg:#0b1433;--panel:#121c47;--panel2:#18245a;--well:#08102b;--line:#2a3672;--ink:#eef1ff;--mute:#aab3dc;--blue:#3b4fd8;--teal:#4fc1c6;--yel:#f7e463;--red:#e8452c;--disp:'Red Hat Display',system-ui,sans-serif;--text:'Red Hat Text',system-ui,sans-serif}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--text);overflow-x:clip}
+a{color:var(--yel)}
+h1,h2,h3{font-family:var(--disp);letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;font-weight:800;text-wrap:balance}
+h2{font-size:20px;line-height:1.15;font-weight:800}
+h3{font-size:18px;font-weight:700;margin-bottom:10px}
+p{margin:0 0 10px}
+button,input,select,textarea{font:inherit;font-size:16px;color:inherit}
+button{cursor:pointer;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-weight:500}
+button:hover{border-color:var(--mute)}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--yel);color:#0b1433;border-color:var(--yel);font-weight:700}
+.primary:hover{background:#fff27f}
+.ghost{background:transparent}
+.link{background:none;border:0;padding:0;min-height:0;color:var(--yel);text-decoration:underline;font-weight:500}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+input,select,textarea{background:var(--well);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px;width:100%}
+textarea{resize:vertical;line-height:1.5}
+label{font-size:14px;color:var(--mute);display:block;margin:0 0 4px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.small,.muted{color:var(--mute);font-size:14px}
+.warn{background:color-mix(in srgb,var(--red) 22%,var(--panel));border:1px solid var(--red);border-radius:10px;padding:10px 14px}
+.note{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;color:var(--mute)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grow{flex:1}
+.bar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:8px max(5vw,16px);background:color-mix(in srgb,var(--bg) 94%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.brand{font:800 19px/1 var(--disp);color:var(--ink);text-decoration:none;letter-spacing:-.02em}
+#sync{color:var(--mute);font-size:13px}
+.timer{margin-left:auto;display:flex;align-items:center;gap:12px}
+#ttoday{color:var(--mute);font-size:14px;white-space:nowrap}
+#tclock{font:800 22px/1 var(--disp);font-variant-numeric:tabular-nums;color:var(--yel)}
+#tbtn.on{background:var(--red);border-color:var(--red);color:#fff}
+.head{padding-bottom:8px}
+.lede{color:var(--mute);margin-top:10px;font-size:17px}
+.zone{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:18px;padding:20px 0;border-top:1px solid var(--line)}
+.zone:first-child{border-top:0}
+.zh h2{color:var(--z)}
+.zh span{color:var(--mute);font-size:14px;white-space:nowrap}
+.line{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));row-gap:22px}
+.st{position:relative}
+.st::before{content:"";position:absolute;top:13px;left:0;right:0;height:6px;background:var(--z)}
+.st:first-child::before{left:50%}
+.st:last-child::before{right:50%}
+.st a{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;color:var(--ink);text-decoration:none;padding:0 6px 4px;font-size:14px;line-height:1.3;min-height:44px}
+.st a:hover span{text-decoration:underline}
+.st i{width:32px;height:32px;flex:none;border-radius:50%;background:var(--bg);border:6px solid var(--z);display:grid;place-items:center;font-style:normal}
+.st.done i{background:var(--z)}
+.st.done i::after{content:"✓";color:#0b1433;font-weight:800;font-size:15px;line-height:1}
+.st.done span{color:var(--mute)}
+.st.now i{background:var(--yel);border-color:var(--yel);animation:pulse 2.4s ease-out infinite}
+.st b{font-size:13px;color:var(--yel);font-weight:700}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(247,228,99,.55)}80%,100%{box-shadow:0 0 0 12px rgba(247,228,99,0)}}
+@media (prefers-reduced-motion:reduce){.st.now i{animation:none}}
+.mapnote{margin-top:6px}
+.due{list-style:none;margin:0;padding:0}
+.due li{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.due li:first-child{border-top:0}
+.due b{font:800 22px/1 var(--disp);color:var(--yel);white-space:nowrap}
+.heat{display:grid;grid-template-rows:repeat(7,15px);grid-auto-flow:column;grid-auto-columns:15px;gap:3px;margin:10px 0;overflow-x:auto}
+.heat i{border-radius:3px;background:var(--well)}
+.heat i.l1{background:#2a3f9e}.heat i.l2{background:var(--blue)}.heat i.l3{background:var(--teal)}.heat i.l4{background:var(--yel)}
+.heat i.t{outline:2px solid var(--ink);outline-offset:1px}
+.figs{display:flex;flex-wrap:wrap;gap:8px 28px}
+.figs div b{display:block;font:800 28px/1.1 var(--disp)}
+.figs div span{color:var(--mute);font-size:14px}
+details summary{cursor:pointer;font:700 18px var(--disp);min-height:44px;display:flex;align-items:center}
+.edit td{padding:6px 4px;vertical-align:middle}
+.edit table{width:100%;border-collapse:collapse}
+.edit th{text-align:left;font-size:14px;color:var(--mute);font-weight:500;padding:4px}
+.mhead{border-bottom:6px solid var(--z);padding-bottom:20px}
+.back{display:inline-flex;align-items:center;min-height:44px;color:var(--mute);text-decoration:none}
+.back:hover{color:var(--ink)}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;color:var(--mute);margin:12px 0 14px;font-size:15px}
+.chip{background:var(--z);color:#0b1433;border-radius:99px;padding:2px 12px;font-weight:700;font-size:14px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:12px;overflow:hidden;flex-wrap:wrap}
+.seg button{border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed=true]{background:var(--yel);color:#0b1433;font-weight:700}
+.tabs{display:flex;gap:4px;overflow-x:auto;padding-block:0;border-bottom:1px solid var(--line);background:var(--panel)}
+.tabs button{border:0;border-radius:0;background:transparent;border-bottom:3px solid transparent;white-space:nowrap;color:var(--mute);padding:10px 14px}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--yel);font-weight:700}
+.pane{max-width:1040px}
+.chat{display:flex;flex-direction:column;gap:14px;margin:6px 0 16px}
+.msg{border-radius:14px;padding:12px 16px;max-width:100%}
+.msg.me{align-self:flex-end;background:var(--blue);color:#fff;max-width:min(640px,92%);white-space:pre-wrap}
+.msg.ai{background:var(--panel);border:1px solid var(--line)}
+.msg .err{color:#ffb3a6;font-size:14px;margin-top:6px}
+.md h4{font:700 17px var(--disp);margin:14px 0 6px}
+.md ul,.md ol{margin:0 0 10px;padding-left:22px}
+.md pre{background:var(--well);border:1px solid var(--line);border-radius:10px;padding:12px;overflow-x:auto;font-size:14px}
+.md code{font-family:ui-monospace,Consolas,monospace;font-size:.92em;overflow-wrap:anywhere}
+.md pre code{overflow-wrap:normal}
+.md table{border-collapse:collapse;margin:0 0 10px}
+.md td,.md th{border:1px solid var(--line);padding:6px 10px;text-align:left}
+.cite{background:color-mix(in srgb,var(--teal) 25%,transparent);border-radius:6px;padding:0 5px;white-space:nowrap}
+.src{color:var(--mute);font-size:13px;margin:8px 0 0;border-top:1px solid var(--line);padding-top:8px}
+.katex-display{overflow-x:auto;overflow-y:hidden;padding:4px 0}
+.ask{position:sticky;bottom:0;background:var(--bg);padding:10px 0 14px;display:grid;gap:8px}
+.presets{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.presets button{flex:none;white-space:nowrap;font-size:14px;min-height:40px;border-radius:99px;padding:6px 14px}
+.file{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:8px 14px;border:1px dashed var(--line);border-radius:10px;cursor:pointer;margin:0;color:var(--mute)}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+.file:focus-within{outline:3px solid var(--teal)}
+.starter{display:grid;gap:8px}
+.starter button{text-align:left;background:var(--panel)}
+.qform{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;gap:10px;align-items:end;margin-bottom:18px}
+.qz{list-style:none;padding:0;margin:0;display:grid;gap:14px}
+.qz li{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.qq{font-weight:500;font-size:17px}
+.opts{display:grid;gap:8px}
+.opts button{text-align:left;background:var(--well);font-weight:400}
+.opts button.right{background:color-mix(in srgb,var(--teal) 35%,var(--well));border-color:var(--teal)}
+.opts button.wrong{background:color-mix(in srgb,var(--red) 35%,var(--well));border-color:var(--red)}
+.why{margin:10px 0 0;color:var(--mute)}
+.score{font:800 26px var(--disp);margin-bottom:12px}
+.fc{display:grid;gap:14px;justify-items:center;margin:4px auto 24px;max-width:640px}
+.face{width:100%;min-height:200px;display:grid;place-items:center;text-align:center;padding:36px 28px 28px;border-radius:6px;background:#fbfaf5 repeating-linear-gradient(transparent 0 31px,#cfd8f3 31px 32px);background-position:0 56px;color:#0b1433;font:500 21px/1.45 var(--disp);box-shadow:0 10px 0 -4px #d9dcea,0 18px 28px rgba(0,0,0,.35);position:relative;white-space:pre-wrap;overflow-wrap:anywhere}
+.face::before{content:"";position:absolute;left:0;right:0;top:40px;height:2px;background:#e8452c}
+.face.back{font-size:18px;min-height:140px;background-color:#eef7f7}
+.cnt{color:var(--mute);font-size:14px;margin:0}
+.grades{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;width:100%}
+.grades button small{display:block;color:var(--mute);font-size:13px}
+.grades button:first-child{border-color:var(--red)}
+.clist{list-style:none;padding:0;margin:8px 0 0}
+.clist li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+.clist small{color:var(--mute);white-space:nowrap;font-size:13px}
+.books{list-style:none;padding:0;margin:0 0 14px}
+.books li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.books li:first-child{border-top:0}
+.books li span{color:var(--mute);font-size:14px}
+.books li button{margin-left:auto}
+.prog{height:10px;background:var(--well);border-radius:99px;overflow:hidden;margin:12px 0 6px}
+.prog i{display:block;height:100%;background:var(--teal);transition:width .2s}
+.hits{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:10px}
+.hits li{background:var(--well);border-radius:10px;padding:10px 12px;font-size:15px}
+.hits b{color:var(--teal);font-size:14px;display:block}
+mark{background:var(--yel);color:#0b1433;border-radius:3px;padding:0 2px}
+.stack-form{display:grid;gap:10px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#0b1433;padding:10px 18px;border-radius:10px;font-weight:500;z-index:9;max-width:calc(100% - 32px);opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.show{opacity:1}
+pre,.scroll{overflow-x:auto}
+@media(max-width:600px){
+ .zone{grid-template-columns:minmax(0,1fr);gap:8px}
+ .line{grid-template-columns:minmax(0,1fr);row-gap:0}
+ .st::before{top:0;bottom:0;left:13px;right:auto;width:6px;height:auto}
+ .st:first-child::before{left:13px;top:16px}
+ .st:last-child::before{right:auto;bottom:auto;height:16px}
+ .st:first-child:last-child::before{display:none}
+ .st a{flex-direction:row;text-align:left;align-items:center;padding:6px 0;gap:12px}
+ .timer{margin-left:0;width:100%;justify-content:space-between}
+ .qform{grid-template-columns:minmax(0,1fr)}
+ .clist li{grid-template-columns:minmax(0,1fr) auto}
+ .grades{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .face{font-size:18px;padding:32px 18px 20px}
+ table{font-size:13px}
+ .edit thead{display:none}
+ .edit tr{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:10px 0;border-top:1px solid var(--line)}
+ .edit td{padding:0}
+ .edit td:first-child{grid-column:1/-1}
+}
+</style>
+</head>
+<body>
+<header class="bar">
+ <a class="brand" href="#">My Teacher</a>
+ <span id="sync">Loading your saved progress…</span>
+ <div class="timer"><span id="ttoday"></span><span id="tclock" aria-live="off"></span><button id="tbtn" type="button">Start study session</button></div>
+</header>
+<main id="app"><section class="band"><h1>My Teacher</h1><p class="lede">Loading your modules…</p></section></main>
+<div id="toast" role="status"></div>
+<noscript><p class="band">My Teacher needs JavaScript to run.</p></noscript>
+<script>
+{
+const $=(s,r=document)=>r.querySelector(s);
+const app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const fmtD=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const today=()=>fmtD(new Date());
+const shift=(ds,n)=>{const[y,m,d]=ds.split('-').map(Number);return fmtD(new Date(y,m-1,d+n))};
+const rid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
+const clone=o=>JSON.parse(JSON.stringify(o));
+const fmtMin=m=>m<60?`${m} min`:`${Math.floor(m/60)} h ${m%60} min`;
+const LS={get(k,f){try{const v=localStorage.getItem(k);return v?JSON.parse(v):f}catch{return f}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const YEARS={1:'Carry-over from Year 1',2:'Year 2',3:'Year 3'};
+const ZC={1:'var(--red)',2:'var(--blue)',3:'var(--teal)'};
+const STAT={todo:'To do',now:'Studying',done:'Passed'};
+const SEED=[[1,'math1a','Mathematics 1A','now'],[2,'stats','Introduction to Statistics and Probability'],[2,'dsa-py','Data Structures and Algorithms in Python'],[2,'scicomp','Scientific Computing in Python'],[2,'ml','Machine Learning Algorithms'],[2,'dbms','Database Management Systems'],[2,'db-design','Database System Design, Implementation and Management'],[2,'sad','Systems Analysis and Design'],[2,'itpm','IT Project Management'],[2,'server','Internet Server Management'],[2,'netsec','Network Security'],[3,'cloud','Cloud Computing'],[3,'os','Operating Systems'],[3,'oosad','Object-Oriented Systems Analysis and Design'],[3,'webdev','Web Development and e-Commerce'],[3,'project','Project: Data Science'],[3,'ind40','Industry 4.0'],[3,'logistics','Logistics and Supply Chain Management'],[3,'softskills','Soft Skills for IT Professionals']];
+const fresh=()=>({v:1,modules:SEED.map(([year,id,name,status])=>({id,name,year,status:status||'todo'})),log:{},mins:{}});
+const norm=s=>({v:1,modules:Array.isArray(s?.modules)?s.modules.filter(m=>m&&m.id&&m.name).map(m=>({id:String(m.id),name:String(m.name),year:[1,2,3].includes(+m.year)?+m.year:2,status:STAT[m.status]?m.status:'todo'})):fresh().modules,log:s?.log&&typeof s.log==='object'?{...s.log}:{},mins:s?.mins&&typeof s.mins==='object'?{...s.mins}:{}});
+
+let S=fresh(),BOOKS=[],CARDS=[];
+let db=null,uid=null,assets=null,sample=null,canImg=false,ready=false;
+let tab='tutor',ctl=null,REV=null,T=LS.get('mt_timer',null);
+const CHAT={},QUIZ={},TEXT={};
+
+/* ---------- toast ---------- */
+let toastT=0;
+function toast(t){const el=$('#toast');el.textContent=t;el.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),3200)}
+function setSync(t){$('#sync').textContent=t}
+
+/* ---------- storage ---------- */
+const sref=()=>db.doc(`data/users/${uid}/state`);
+let chain=Promise.resolve(),saveT=0;
+const dbErr=e=>e?.code==='quota_exceeded'?'Your storage is full. Delete some cards or books.':'Could not save to your account just now. This browser keeps a copy.';
+function queue(fn){chain=chain.then(fn).catch(e=>toast(dbErr(e)))}
+function saveState(){
+ LS.set('mt_state',S);
+ if(!db)return;
+ clearTimeout(saveT);
+ saveT=setTimeout(()=>{const body=clone(S);queue(()=>sref().set(body))},600);
+}
+function putItem(kind,item){
+ LS.set('mt_'+kind,kind==='books'?BOOKS:CARDS);
+ if(!db)return;
+ const{id,...body}=clone(item);
+ queue(()=>sref().collection(kind).doc(id).set(body));
+}
+function dropItem(kind,id){
+ if(kind==='books')BOOKS=BOOKS.filter(b=>b.id!==id);else CARDS=CARDS.filter(c=>c.id!==id);
+ LS.set('mt_'+kind,kind==='books'?BOOKS:CARDS);
+ if(db)queue(()=>sref().collection(kind).doc(id).delete());
+}
+const idb=(()=>{let p;const open=()=>p??=new Promise((ok,no)=>{const r=indexedDB.open('my-teacher',1);r.onupgradeneeded=()=>r.result.createObjectStore('books');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+ const tx=async(mode,fn)=>{const d=await open();return new Promise((ok,no)=>{const t=d.transaction('books',mode);const q=fn(t.objectStore('books'));t.oncomplete=()=>ok(q.result);t.onerror=()=>no(t.error)})};
+ return{get:k=>tx('readonly',s=>s.get(k)).catch(()=>null),put:(k,v)=>tx('readwrite',s=>s.put(v,k)).catch(()=>null),del:k=>tx('readwrite',s=>s.delete(k)).catch(()=>null)}})();
+
+async function boot(){
+ const local=LS.get('mt_state',null);
+ if(local?.modules)S=norm(local);
+ BOOKS=LS.get('mt_books',[]);CARDS=LS.get('mt_cards',[]);
+ route();
+ const c=window.claude;
+ if(!c?.use){setSync('Saved in this browser only');ready=true;route();return}
+ const get=n=>Promise.resolve(c.use(n)).catch(()=>null);
+ const[d,u,a,s]=await Promise.all([get('db'),get('user'),get('assets'),get('sample')]);
+ sample=s;assets=a;
+ if(s){try{canImg=!!(await s.limits()).images}catch{}}
+ const id=u?await u.id():null;
+ if(d&&id){
+  uid=id;
+  const r=d.doc(`data/users/${uid}/state`);
+  try{
+   const timeout=new Promise((_,no)=>setTimeout(()=>no({code:'timeout'}),10000));
+   const[st,bs,cs]=await Promise.race([Promise.all([r.get(),r.collection('books').get(),r.collection('cards').get()]),timeout]);
+   db=d;
+   if(st.exists){
+    S=norm(clone(st.data()));
+    const rb=bs.docs.map(x=>({...clone(x.data()),id:x.id}));
+    BOOKS=[...rb,...BOOKS.filter(b=>!b.assetId&&!rb.some(x=>x.id===b.id))];
+    CARDS=cs.docs.map(x=>({...clone(x.data()),id:x.id}));
+    LS.set('mt_state',S);LS.set('mt_books',BOOKS);LS.set('mt_cards',CARDS);
+   }else{
+    saveState();BOOKS.forEach(b=>putItem('books',b));CARDS.forEach(c=>putItem('cards',c));
+   }
+   setSync('Synced to your Claude account');
+  }catch{setSync('Could not reach your saved progress. Changes stay in this browser for now.')}
+ }else setSync('Saved in this browser only');
+ ready=true;route();
+}
+
+/* ---------- textbook text + search ---------- */
+const STOP=new Set('the a an and or of to in is are be for on with as by that this it from at was were which can its into than then these those their has have had not but if we you they he she i do does use used using such may also each one two will would there what when where how all any our'.split(' '));
+const toks=s=>(String(s).toLowerCase().match(/[a-z0-9]+/g)||[]).filter(w=>w.length>1&&!STOP.has(w));
+function buildIndex(pages){
+ const tf=[],df=new Map();let total=0;
+ for(const p of pages){const m=new Map(),t=toks(p);total+=t.length;for(const w of t)m.set(w,(m.get(w)||0)+1);tf.push({m,len:t.length});for(const w of m.keys())df.set(w,(df.get(w)||0)+1)}
+ return{pages,tf,df,avg:total/Math.max(1,pages.length)||1};
+}
+function search(ix,q,k){
+ const qs=[...new Set(toks(q))],N=ix.pages.length,sc=[];
+ ix.tf.forEach((d,i)=>{let s=0;for(const w of qs){const f=d.m.get(w);if(!f)continue;const n=ix.df.get(w);s+=Math.log(1+(N-n+.5)/(n+.5))*f*2.2/(f+1.2*(.25+.75*d.len/ix.avg))}if(s>0)sc.push({s,i})});
+ return sc.sort((a,b)=>b.s-a.s).slice(0,k);
+}
+async function bookIx(b){
+ if(TEXT[b.id])return TEXT[b.id];
+ let data=await idb.get(b.id);
+ if(!data&&b.assetId){const r=await fetch('/_blob/'+b.assetId);if(!r.ok)throw new Error('missing');data=await r.json();idb.put(b.id,data)}
+ if(!data||!Array.isArray(data.pages))throw new Error('missing');
+ return TEXT[b.id]=buildIndex(data.pages.map(String));
+}
+const modBooks=mid=>BOOKS.filter(b=>b.moduleId===mid);
+async function gather(m,q,k){
+ const hits=[];
+ for(const b of modBooks(m.id)){try{const ix=await bookIx(b);for(const h of search(ix,q,k))hits.push({...h,b,ix})}catch{}}
+ hits.sort((a,b)=>b.s-a.s);const top=hits.slice(0,k);
+ return{text:top.map(h=>`[${h.b.title}, p. ${h.i+1}]\n${h.ix.pages[h.i].slice(0,2500)}`).join('\n\n---\n\n'),src:top.map(h=>`${h.b.title} p. ${h.i+1}`)};
+}
+async function randomPages(m,k){
+ const bs=modBooks(m.id);if(!bs.length)return{text:'',src:[]};
+ const b=bs[Math.floor(Math.random()*bs.length)];
+ try{const ix=await bookIx(b);const N=ix.pages.length;let st=Math.floor(N*.05+Math.random()*N*.85);const out=[];
+  for(let i=st;i<N&&out.length<k;i++)if(ix.pages[i].length>300)out.push(i);
+  return{text:out.map(i=>`[${b.title}, p. ${i+1}]\n${ix.pages[i].slice(0,2500)}`).join('\n\n---\n\n'),src:out.map(i=>`${b.title} p. ${i+1}`)};
+ }catch{return{text:'',src:[]}}
+}
+
+/* ---------- libraries, loaded on demand ---------- */
+function loadScript(src){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Could not load a helper library. Check your connection.'));document.head.append(s)})}
+const PDFB='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+let pdfP=null;
+const pdfLib=()=>pdfP??=(async()=>{await loadScript(PDFB+'pdf.min.js');await loadScript(PDFB+'pdf.worker.min.js');window.pdfjsLib.GlobalWorkerOptions.workerSrc=PDFB+'pdf.worker.min.js';return window.pdfjsLib})().catch(e=>{pdfP=null;throw e});
+async function extract(file,onp){
+ const lib=await pdfLib();
+ const doc=await lib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false,disableFontFace:true}).promise;
+ const pages=[];
+ for(let n=1;n<=doc.numPages;n++){
+  const pg=await doc.getPage(n),tc=await pg.getTextContent();let s='';
+  for(const it of tc.items){s+=it.str||'';s+=it.hasEOL?'\n':' '}
+  pages.push(s.replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').trim());pg.cleanup();onp(n,doc.numPages);
+ }
+ doc.destroy();return pages;
+}
+const KB='https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/';
+const KOPT={delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false},{left:'$',right:'$',display:false}],throwOnError:false};
+let kxP=null;
+function renderMath(el){
+ if(!el)return;
+ const go=()=>{if(el.isConnected&&window.renderMathInElement)try{window.renderMathInElement(el,KOPT)}catch{}};
+ if(window.renderMathInElement)return go();
+ kxP??=loadScript(KB+'katex.min.js').then(()=>loadScript(KB+'contrib/auto-render.min.js')).catch(()=>{});
+ kxP.then(go);
+}
+
+/* ---------- tiny markdown (escapes everything first) ---------- */
+function md(src){
+ const keep=[],hold=h=>'\u0001'+(keep.push(h)-1)+'\u0002';
+ let s=String(src);
+ s=s.replace(/```[\w+-]*\n?([\s\S]*?)(?:```|$)/g,(_,c)=>'\n'+hold(`<pre><code>${esc(c.replace(/\n$/,''))}</code></pre>`)+'\n');
+ s=s.replace(/`([^`\n]+)`/g,(_,c)=>hold(`<code>${esc(c)}</code>`));
+ s=s.replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)[^$\n]+?\$/g,x=>hold(esc(x)));
+ s=esc(s);
+ const inl=t=>t.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g,'$1<em>$2</em>').replace(/\[(p\.\s?\d+[^\]]{0,20})\]/g,'<span class="cite">$1</span>');
+ let out='',list=null,para=[],tbl=[];
+ const fP=()=>{if(para.length){out+=`<p>${inl(para.join('<br>'))}</p>`;para=[]}};
+ const fL=()=>{if(list){out+=`<${list.t}>${list.items.map(i=>`<li>${inl(i)}</li>`).join('')}</${list.t}>`;list=null}};
+ const fT=()=>{if(tbl.length){const rows=tbl.filter(r=>!/^\|?[\s:|-]+$/.test(r)).map(r=>r.replace(/^\||\|$/g,'').split('|').map(c=>inl(c.trim())));out+=`<div class="scroll"><table>${rows.map((r,i)=>`<tr>${r.map(c=>i?`<td>${c}</td>`:`<th>${c}</th>`).join('')}</tr>`).join('')}</table></div>`;tbl=[]}};
+ for(const raw of s.split('\n')){
+  const l=raw.trimEnd();let mm;
+  if(/^\s*\|/.test(l)){fP();fL();tbl.push(l.trim());continue}fT();
+  if(!l.trim()){fP();fL();continue}
+  if(/^\u0001\d+\u0002$/.test(l.trim())&&keep[+l.trim().slice(1,-1)].startsWith('<pre')){fP();fL();out+=l.trim();continue}
+  if((mm=l.match(/^(#{1,4})\s+(.*)/))){fP();fL();out+=`<h4>${inl(mm[2])}</h4>`;continue}
+  if((mm=l.match(/^\s*([-*•]|\d+[.)])\s+(.*)/))){fP();const t=/\d/.test(mm[1])?'ol':'ul';if(!list||list.t!==t){fL();list={t,items:[]}}list.items.push(mm[2]);continue}
+  if(list&&/^\s{2,}\S/.test(raw)){list.items[list.items.length-1]+=' '+l.trim();continue}
+  fL();para.push(l);
+ }
+ fP();fL();fT();
+ return out.replace(/\u0001(\d+)\u0002/g,(_,i)=>keep[+i]);
+}
+
+/* ---------- Claude ---------- */
+const ERR={not_granted:'Claude is not allowed on this page yet. Reload and choose Allow when asked.',sampling_disabled:'Claude is not available on this account.',rate_limited:'You have hit a Claude usage limit. Try again a little later.',session_expired:'Sign in to Claude again, then retry.',refused:'Claude declined that one. Try rephrasing it.',prompt_too_large:'That was too much text in one go. Ask a narrower question.',invalid_json:'The answer came back garbled. Press the button again.',empty_completion:'Claude returned nothing. Try asking in a different way.',image_rejected:'That image could not be used. Try a JPEG or PNG under 20 MB.'};
+const errText=e=>ERR[e?.code]||'Something went wrong reaching Claude. Try again.';
+const RULES=m=>`You are "My Teacher", a patient tutor for a second-year BSc IT (Data Science) student in South Africa who works full-time and studies in short evening sessions. The module is: ${m.name}.
+How to teach:
+- Start from exactly what the student asked. Build intuition first, then the formal method, then one short worked example when it helps.
+- When textbook passages are given, base the answer on them, use the book's notation and terms, and cite pages like [p. 112]. If they don't cover the question, say so in one line and answer from general knowledge.
+- Maths in LaTeX: $...$ inline and $$...$$ on its own line. In calculus and statistics show every algebra step.
+- Code in fenced blocks: Python unless the module needs another language (SQL for databases, HTML/CSS/JS for web).
+- If the student shares their own working, find the first wrong step and explain why before giving the fix.
+- End with one short check question, unless the student asked for something else.
+- Keep it under about 400 words unless asked for more. Use headings or lists only when they help.`;
+const PRESETS=[['Explain from scratch','Explain this from scratch, as if I missed the lecture: '],['Worked example','Give me a fully worked example, step by step, of: '],['Check my working','Here is my working. Find the first mistake and explain it:\n'],['Test me','Ask me 3 exam-style questions on this, one at a time, and mark my answers: '],['Plan this module','Make me a 6-week study plan for this module, 45 minutes on weeknights and 2 hours on Saturday, using my textbook chapters if you can see them.']];
+
+/* ---------- router ---------- */
+const cur=()=>{const h=location.hash.slice(1);return h.startsWith('m-')?S.modules.find(x=>x.id===h.slice(2)):null};
+function route(){const m=cur();if(m)viewModule(m);else viewHome();drawBar()}
+addEventListener('hashchange',()=>{REV=null;route();scrollTo(0,0)});
+
+/* ---------- timer ---------- */
+function drawBar(){
+ $('#ttoday').textContent='Today '+fmtMin(S.log[today()]||0);
+ const c=$('#tclock'),b=$('#tbtn');
+ if(T){const s=Math.max(0,Math.floor((Date.now()-T.start)/1000)),h=Math.floor(s/3600);c.textContent=(h?h+':':'')+pad(Math.floor(s/60)%60)+':'+pad(s%60);b.textContent='Stop and log';b.classList.add('on')}
+ else{c.textContent='';b.textContent='Start study session';b.classList.remove('on')}
+}
+setInterval(()=>{if(T)drawBar()},1000);
+function toggleTimer(){
+ if(!T){T={start:Date.now(),mod:cur()?.id||null};LS.set('mt_timer',T);drawBar();toast(T.mod?'Session started for '+cur().name:'Session started');return}
+ const min=Math.min(600,Math.round((Date.now()-T.start)/60000)),d=today(),mod=T.mod;
+ T=null;LS.set('mt_timer',null);
+ if(min>=1){S.log[d]=(S.log[d]||0)+min;if(mod&&S.modules.some(x=>x.id===mod))S.mins[mod]=(S.mins[mod]||0)+min;saveState();toast(`Logged ${fmtMin(min)}. Well done.`)}
+ else toast('Under a minute, so nothing was logged.');
+ cur()?drawBar():route();
+ const mm=$('#mmins');if(mm&&cur())mm.textContent=fmtMin(S.mins[cur().id]||0)+' studied';
+}
+
+/* ---------- home ---------- */
+const dueCards=mid=>{const t=today();return CARDS.filter(c=>c.moduleId===mid&&c.due<=t)};
+function zone(y){
+ const ms=S.modules.filter(m=>m.year===y);if(!ms.length)return'';
+ return `<div class="zone" style="--z:${ZC[y]}"><div class="zh"><h2>${YEARS[y]}</h2><span>${ms.filter(m=>m.status==='done').length} of ${ms.length} passed</span></div>
+ <ol class="line">${ms.map(m=>`<li class="st ${m.status}"><a href="#m-${esc(m.id)}"><i></i><span>${esc(m.name)}</span>${m.status==='now'?'<b>Studying now</b>':''}</a></li>`).join('')}</ol></div>`;
+}
+function heat(){
+ const t=today(),[y,mo,d]=t.split('-').map(Number),dow=(new Date(y,mo-1,d).getDay()+6)%7,n=15*7+dow-6,start=shift(t,-(n-1)+0);
+ let cells='',week=0,streak=0;
+ for(let i=0;i<n;i++){const ds=shift(start,i),v=S.log[ds]||0,l=v===0?'':v<20?'l1':v<45?'l2':v<90?'l3':'l4';cells+=`<i class="${l}${ds===t?' t':''}" title="${ds}: ${v} min"></i>`}
+ for(let i=0;i<=dow;i++)week+=S.log[shift(t,-i)]||0;
+ for(let i=S.log[t]?0:1;i<400&&S.log[shift(t,-i)];i++)streak++;
+ const total=Object.values(S.log).reduce((a,b)=>a+(+b||0),0);
+ return `<h3>Study log</h3><div class="figs"><div><b>${fmtMin(week)}</b><span>this week</span></div><div><b>${streak} day${streak===1?'':'s'}</b><span>current streak</span></div><div><b>${fmtMin(total)}</b><span>all time</span></div></div>
+ <div class="heat" role="img" aria-label="Minutes studied each day over the last 15 weeks">${cells}</div><p class="small">Each square is a day, Monday at the top. Use the session timer at the top to fill it in.</p>`;
+}
+function viewHome(){
+ const ms=S.modules,left=ms.filter(m=>m.status!=='done').length,done=ms.length-left,now=ms.filter(m=>m.status==='now');
+ const due=ms.map(m=>[m,dueCards(m.id).length]).filter(x=>x[1]);
+ app.innerHTML=`<section class="band head"><div class="wrap"><h1>${left} module${left===1?'':'s'} to go</h1>
+ <p class="lede">${now.length?'Studying now: '+now.map(m=>`<a href="#m-${esc(m.id)}">${esc(m.name)}</a>`).join(', '):'Pick a module on the map to start.'} · ${done} passed</p></div></section>
+ <section class="band" aria-label="Degree route map"><div class="wrap">${[1,2,3].map(zone).join('')}
+ <p class="small mapnote">This module list came from an AI chat, not your academic record. Correct it under “Edit module list” once your student advisor confirms your credits.</p></div></section>
+ <section class="band"><div class="wrap two"><div class="panel"><h3>Flashcards due today</h3>${due.length?`<ul class="due">${due.map(([m,n])=>`<li><a href="#m-${esc(m.id)}" data-go="cards">${esc(m.name)}</a><b>${n}</b></li>`).join('')}</ul>`:'<p class="muted">Nothing due. Open a module and make cards in its Flashcards tab, or let Claude write them from your textbook.</p>'}</div>
+ <div class="panel">${heat()}</div></div></section>
+ <section class="band"><div class="wrap"><details class="panel edit"><summary>Edit module list</summary>
+ <div class="scroll"><table><thead><tr><th>Module</th><th>Year</th><th>Status</th><th></th></tr></thead><tbody>${ms.map(m=>`<tr><td><label class="sr" for="n-${esc(m.id)}">Name</label><input id="n-${esc(m.id)}" data-f="name" data-id="${esc(m.id)}" value="${esc(m.name)}"></td>
+ <td><select data-f="year" data-id="${esc(m.id)}" aria-label="Year">${[1,2,3].map(y=>`<option value="${y}"${m.year===y?' selected':''}>${YEARS[y]}</option>`).join('')}</select></td>
+ <td><select data-f="status" data-id="${esc(m.id)}" aria-label="Status">${Object.entries(STAT).map(([k,v])=>`<option value="${k}"${m.status===k?' selected':''}>${v}</option>`).join('')}</select></td>
+ <td><button type="button" class="ghost" data-delmod="${esc(m.id)}">Remove</button></td></tr>`).join('')}</tbody></table></div>
+ <form id="addmod" class="row" style="margin-top:14px"><div class="grow"><label for="newname">Add a module</label><input id="newname" placeholder="Module name" required></div>
+ <div><label for="newyear">Year</label><select id="newyear">${[1,2,3].map(y=>`<option value="${y}"${y===2?' selected':''}>${YEARS[y]}</option>`).join('')}</select></div><button class="primary" style="align-self:end">Add</button></form>
+ </details></div></section>`;
+}
+
+/* ---------- module ---------- */
+const TABS=[['tutor','Tutor'],['quiz','Practice quiz'],['cards','Flashcards'],['books','Textbooks']];
+function viewModule(m){
+ const nb=modBooks(m.id).length;
+ app.innerHTML=`<section class="band mhead" style="--z:${ZC[m.year]}"><div class="wrap"><a href="#" class="back">← All modules</a>
+ <h1>${esc(m.name)}</h1><div class="meta"><span class="chip">${YEARS[m.year]}</span><span id="mmins">${fmtMin(S.mins[m.id]||0)} studied</span><span>${nb} textbook${nb===1?'':'s'}</span></div>
+ <div class="seg" role="group" aria-label="Module status">${Object.entries(STAT).map(([k,v])=>`<button type="button" data-status="${k}" aria-pressed="${m.status===k}">${v}</button>`).join('')}</div></div></section>
+ <nav class="tabs band" role="tablist" aria-label="Study tools">${TABS.map(([k,v])=>`<button type="button" role="tab" data-tab="${k}" aria-selected="${tab===k}">${v}${k==='cards'?` (${dueCards(m.id).length} due)`:''}</button>`).join('')}</nav>
+ <section class="band pane wrap" id="pane" style="margin:0 auto"></section>`;
+ drawPane(m);
+}
+function drawPane(m){
+ const p=$('#pane');if(!p)return;
+ document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===tab));
+ ({tutor:paneTutor,quiz:paneQuiz,cards:paneCards,books:paneBooks})[tab](m,p);
+}
+
+/* tutor */
+function msgHTML(x){
+ if(x.role==='user')return `<div class="msg me">${esc(x.text)}${x.img?'\n(photo attached)':''}</div>`;
+ return `<div class="msg ai"${x.live?' id="live"':''}><div class="md">${x.text?md(x.text):'<p class="muted">Thinking…</p>'}</div>${x.err?`<p class="err">${esc(x.err)}</p>`:''}${x.src?.length&&x.text?`<p class="src">From your textbook: ${x.src.map(esc).join(' · ')}</p>`:''}</div>`;
+}
+function starter(m){return `<div class="starter"><p class="muted">Ask anything about ${esc(m.name)}. Some ways to start:</p>${(m.id==='math1a'?['What is a limit, and how do I evaluate one when direct substitution gives 0/0?','Explain the chain rule with three examples that get harder.','How do I find the maximum and minimum of a function on a closed interval?']:[`What are the core ideas of ${m.name}, and which ones come up most in exams?`,'Explain the hardest topic in this module simply, with an example.','What should I learn first in this module, and why?']).map(q=>`<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>`}
+function paneTutor(m,p){
+ const chat=CHAT[m.id]??=LS.get('mt_chat_'+m.id,[]).filter(x=>!x.live);
+ const nb=modBooks(m.id).length;
+ p.innerHTML=`${!sample?(ready?'<p class="warn">The tutor needs Claude. Open this page inside Claude to use it. Flashcard review and textbook search still work here.</p>':'<p class="note">Connecting to Claude…</p>'):''}
+ ${!nb?'<p class="note">No textbook added for this module yet, so answers come from Claude’s general knowledge. <button type="button" class="link" data-tab="books">Add your textbook</button> to get answers with page references.</p>':''}
+ <div class="chat" id="chat" aria-live="polite">${chat.length?chat.map(msgHTML).join(''):starter(m)}</div>
+ <form id="askf" class="ask"><div class="presets">${PRESETS.map((t,i)=>`<button type="button" data-preset="${i}">${t[0]}</button>`).join('')}</div>
+ <label class="sr" for="q">Your question</label><textarea id="q" rows="3" placeholder="Ask about ${esc(m.name)}…  (Ctrl+Enter sends)"></textarea>
+ <div class="row">${canImg?'<label class="file"><input type="file" id="img" accept="image/jpeg,image/png,image/webp,image/gif"><span id="imgname">Attach a photo of a problem</span></label>':''}<span class="grow"></span>
+ ${chat.length?'<button type="button" id="clearchat" class="ghost">Clear chat</button>':''}<button type="button" id="stop" class="ghost"${ctl?'':' hidden'}>Stop</button><button id="send" class="primary"${sample&&!ctl?'':' disabled'}>Ask</button></div></form>`;
+ renderMath($('#chat'));
+ const c=$('#chat');if(chat.length)c.lastElementChild?.scrollIntoView({block:'nearest'});
+}
+function redrawChat(m){const c=$('#chat');if(!c||cur()!==m||tab!=='tutor')return;const chat=CHAT[m.id];c.innerHTML=chat.length?chat.map(msgHTML).join(''):starter(m);renderMath(c);const s=$('#send'),st=$('#stop');if(s)s.disabled=!sample||!!ctl;if(st)st.hidden=!ctl}
+async function ask(m,text,img){
+ const chat=CHAT[m.id]??=[];
+ const prevQ=[...chat].reverse().find(x=>x.role==='user')?.text||'';
+ const ctx=await gather(m,text+' '+prevQ.slice(0,300),5);
+ const hist=chat.filter(x=>x.text&&!x.err).slice(-8).map(x=>({role:x.role,content:x.text}));
+ chat.push({role:'user',text,img:!!img});
+ const ai={role:'assistant',text:'',src:ctx.src,live:true};chat.push(ai);
+ ctl=new AbortController();redrawChat(m);
+ const turns=[{role:'user',content:RULES(m)},...hist,{role:'user',content:(ctx.text?`Textbook passages that may help (page numbers are PDF pages):\n\n${ctx.text}\n\n`:'(No textbook passages are available for this question.)\n\n')+'Student: '+text+(img?'\n\n(The student attached a photo. Read it carefully: it may be a problem or their own working.)':'')}];
+ const opts={cache:false,signal:ctl.signal,onText:({text})=>{ai.text=text;const el=$('#live .md');if(el)el.innerHTML=md(text)}};
+ if(img)opts.images=[img];
+ try{const r=await sample(turns,opts);ai.text=r.text;if(r.truncated)ai.err='The answer was cut short. Ask “continue” for the rest.'}
+ catch(e){ai.text=e.code==='refused'?'':(e.text||'');ai.err=e.code==='cancelled'?'Stopped.':errText(e)}
+ ai.live=false;ctl=null;LS.set('mt_chat_'+m.id,chat.slice(-30));redrawChat(m);
+}
+
+/* quiz */
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function quizHTML(Q){
+ if(Q.loading)return '<p class="note">Writing your quiz from your textbook… this can take up to a minute.</p>';
+ if(Q.err)return `<p class="warn">${esc(Q.err)}</p>`;
+ const ans=Q.picks.filter(x=>x!=null).length,right=Q.qs.filter((q,i)=>Q.picks[i]===q.answer).length,wrong=ans-right;
+ return `<p class="score">${right} of ${ans} right${ans<Q.qs.length?` · ${Q.qs.length-ans} to go`:''}</p><ol class="qz">${Q.qs.map((q,i)=>{const pk=Q.picks[i];return `<li><p class="qq">${i+1}. ${esc(q.q)}</p><div class="opts">${q.options.map((o,j)=>`<button type="button" data-qi="${i}" data-oj="${j}" class="${pk==null?'':j===q.answer?'right':j===pk?'wrong':''}"${pk==null?'':' disabled'}>${esc(o)}</button>`).join('')}</div>${pk!=null?`<p class="why">${pk===q.answer?'Correct.':'Not quite.'} ${esc(q.why)}${q.page?` (p. ${esc(q.page)})`:''}</p>`:''}</li>`}).join('')}</ol>
+ ${ans===Q.qs.length&&wrong?`<p style="margin-top:16px"><button type="button" class="primary" id="mk2cards">Turn my ${wrong} mistake${wrong===1?'':'s'} into flashcards</button></p>`:''}`;
+}
+function paneQuiz(m,p){
+ const Q=QUIZ[m.id];
+ p.innerHTML=`<form id="qzf" class="panel qform"><div><label for="qt">Topic</label><input id="qt" value="${esc(Q?.topic||'')}" placeholder="e.g. limits and continuity, or leave blank for a random section"></div>
+ <div><label for="qn">Questions</label><select id="qn">${[5,8,12].map(n=>`<option${(Q?.n||5)===n?' selected':''}>${n}</option>`).join('')}</select></div>
+ <button class="primary"${sample&&!Q?.loading?'':' disabled'}>Make quiz</button></form>
+ <div id="qz">${Q?quizHTML(Q):`<p class="muted">${sample?'Questions are written from your textbook pages when this module has one, otherwise from standard course content.':'Quizzes need Claude. Open this page inside Claude to use them.'}</p>`}</div>`;
+ renderMath($('#qz'));
+}
+async function makeQuiz(m,topic,n){
+ QUIZ[m.id]={topic,n,loading:true};paneRefresh(m,'quiz');
+ const ctx=topic?await gather(m,topic,5):await randomPages(m,4);
+ const prompt=`Write ${n} multiple-choice questions for a university student studying "${m.name}"${topic?`, on: ${topic}`:''}.
+${ctx.text?`Base every question on these textbook pages:\n\n${ctx.text}\n\n`:'No textbook pages are available, so use standard first- and second-year university content for this module.\n\n'}Mix recall with application: calculations, reading code, choosing a method. Four options each, exactly one correct, plausible distractors. Write maths in LaTeX with $...$.
+Reply with only JSON: {"questions":[{"q":"question text","options":["A","B","C","D"],"answer":0,"why":"one or two sentences on why the right answer is right","page":12}]}. "answer" is the 0-based index of the correct option; "page" is the page number the question came from, or null.`;
+ try{
+  const r=await sample.json(prompt,{cache:false});
+  const qs=(Array.isArray(r?.questions)?r.questions:[]).filter(q=>q&&q.q&&Array.isArray(q.options)&&q.options.length>=2&&Number.isInteger(+q.answer)&&q.options[+q.answer]!=null).map(q=>{const o=shuffle(q.options.map((t,j)=>({t:String(t),ok:j===+q.answer})));return{q:String(q.q),options:o.map(x=>x.t),answer:o.findIndex(x=>x.ok),why:String(q.why||''),page:q.page==null?null:String(q.page)}});
+  if(!qs.length)throw{code:'invalid_json'};
+  QUIZ[m.id]={topic,n,qs,picks:qs.map(()=>null)};
+ }catch(e){QUIZ[m.id]={topic,n,err:errText(e)}}
+ paneRefresh(m,'quiz');
+}
+function paneRefresh(m,t){if(cur()===m&&tab===t)drawPane(m)}
+
+/* flashcards */
+function sched(c,g){
+ let iv=c.iv||0,ease=c.ease||2.5,reps=c.reps||0;
+ if(g===0){reps=0;iv=0;ease=Math.max(1.3,ease-.2)}
+ else{if(g===1){iv=Math.max(1,Math.round(iv*1.2));ease=Math.max(1.3,ease-.15)}else if(g===2){iv=reps===0?1:reps===1?3:Math.round(Math.max(iv,1)*ease)}else{iv=reps===0?3:Math.round(Math.max(iv,1)*ease*1.3);ease+=.15}reps++}
+ return{iv,ease:+ease.toFixed(2),reps,due:shift(today(),iv)};
+}
+const ivLabel=n=>n===0?'today':n===1?'1 day':n<31?n+' days':Math.round(n/30)+' mo';
+function newCard(mid,q,a){return{id:rid(),moduleId:mid,q:String(q).slice(0,2000),a:String(a).slice(0,4000),due:today(),iv:0,ease:2.5,reps:0}}
+function paneCards(m,p){
+ const all=CARDS.filter(c=>c.moduleId===m.id);
+ if(!REV||REV.mid!==m.id)REV={mid:m.id,queue:dueCards(m.id).map(c=>c.id),show:false,done:0};
+ REV.queue=REV.queue.filter(id=>CARDS.some(c=>c.id===id));
+ const c=CARDS.find(x=>x.id===REV.queue[0]);
+ const next=all.map(x=>x.due).filter(d=>d>today()).sort()[0];
+ p.innerHTML=`${c?`<div class="fc"><p class="cnt">${REV.queue.length} card${REV.queue.length===1?'':'s'} to go${REV.done?` · ${REV.done} reviewed`:''}</p><div class="face" id="ffront">${esc(c.q)}</div>
+ ${REV.show?`<div class="face back" id="fback">${esc(c.a)}</div><div class="grades">${['Again','Hard','Good','Easy'].map((t,g)=>`<button type="button" data-grade="${g}">${t}<small>${ivLabel(sched(c,g).iv)}</small></button>`).join('')}</div>`:'<button type="button" id="show" class="primary">Show answer</button>'}</div>`
+ :`<div class="fc"><div class="face">${all.length?`All caught up.${REV.done?` You reviewed ${REV.done} card${REV.done===1?'':'s'}.`:''}${next?` Next card due ${next}.`:''}`:'No cards yet. Add your own below, or let Claude write some from your textbook.'}</div></div>`}
+ <div class="two"><form id="genc" class="panel stack-form"><h3>Let Claude write cards</h3><div><label for="gt">Topic</label><input id="gt" placeholder="e.g. derivative rules, or blank for a random section"></div><button class="primary"${sample?'':' disabled'} id="genbtn">Write 10 cards</button><p class="small" id="genmsg">${sample?'Written from your textbook pages when this module has one.':'Needs Claude: open this page inside Claude.'}</p></form>
+ <form id="addc" class="panel stack-form"><h3>Add your own card</h3><div><label for="cq">Front</label><textarea id="cq" rows="2" required></textarea></div><div><label for="ca">Back</label><textarea id="ca" rows="2" required></textarea></div><button>Add card</button></form></div>
+ ${all.length?`<details class="panel" style="margin-top:16px"><summary>All ${all.length} cards</summary><ul class="clist">${all.map(x=>`<li><span>${esc(x.q)}</span><span class="muted">${esc(x.a)}</span><small>due ${esc(x.due)}</small><button type="button" class="ghost" data-delcard="${esc(x.id)}">Delete</button></li>`).join('')}</ul></details>`:''}`;
+ renderMath(p);
+}
+async function genCards(m,topic){
+ const btn=$('#genbtn'),msg=$('#genmsg');if(btn)btn.disabled=true;if(msg)msg.textContent='Writing cards… this can take up to a minute.';
+ const ctx=topic?await gather(m,topic,4):await randomPages(m,3);
+ const prompt=`Write 10 flashcards for a university student studying "${m.name}"${topic?`, on: ${topic}`:''}.
+${ctx.text?`Base them on these textbook pages:\n\n${ctx.text}\n\n`:'No textbook pages are available, so use standard university content for this module.\n\n'}Each card tests one idea: a definition, a formula and when to use it, a step in a method, or a common mistake. Front: a short question. Back: a concise answer, at most 3 sentences. Maths in LaTeX with $...$.
+Reply with only a JSON array: [{"q":"front","a":"back"}]`;
+ try{
+  const r=await sample.json(prompt,{cache:false});
+  const cs=(Array.isArray(r)?r:[]).filter(x=>x&&x.q&&x.a).slice(0,15).map(x=>newCard(m.id,x.q,x.a));
+  if(!cs.length)throw{code:'invalid_json'};
+  CARDS.push(...cs);cs.forEach(c=>putItem('cards',c));REV=null;toast(`Added ${cs.length} cards`);paneRefresh(m,'cards');
+ }catch(e){if(btn)btn.disabled=false;if(msg)msg.textContent=errText(e)}
+}
+
+/* textbooks */
+function paneBooks(m,p){
+ const bs=modBooks(m.id);
+ p.innerHTML=`<div class="two"><div class="panel"><h3>Textbooks for this module</h3>
+ ${bs.length?`<ul class="books">${bs.map(b=>`<li><b>${esc(b.title)}</b><span>${esc(b.pages)} pages · ${b.assetId?'synced to your account':'this browser only'}</span><button type="button" class="ghost" data-delbook="${esc(b.id)}">Remove</button></li>`).join('')}</ul>`:'<p class="muted">None yet.</p>'}
+ <label class="file" style="width:100%;justify-content:center"><input type="file" id="pdf" accept="application/pdf,.pdf"><span>Choose a PDF textbook</span></label>
+ <div id="prog"></div>
+ <p class="small" style="margin-top:10px">The PDF needs selectable text (scanned pages can’t be read). Use copies you own or borrowed legally. The extracted text is stored privately ${assets?'with your Claude account, so it also works on your phone':'in this browser'}.</p></div>
+ <div class="panel"><h3>Search your books</h3><form id="sf" class="row"><label class="sr" for="sq">Search terms</label><input id="sq" class="grow" placeholder="e.g. chain rule" style="flex:1 1 180px"><button>Search</button></form><div id="sres">${bs.length?'':'<p class="muted" style="margin-top:10px">Add a textbook to search it.</p>'}</div></div></div>`;
+}
+async function addBook(m,file){
+ const prog=$('#prog');const set=(t,f)=>{if(prog.isConnected)prog.innerHTML=`<div class="prog"><i style="width:${Math.round(f*100)}%"></i></div><p class="small">${esc(t)}</p>`};
+ try{
+  if(file.size>300*1024*1024)throw new Error('That file is over 300 MB. Try a smaller PDF.');
+  set('Loading the PDF reader…',0);
+  const pages=await extract(file,(n,N)=>{if(n%5===0||n===N)set(`Reading page ${n} of ${N}…`,n/N)});
+  if(pages.reduce((a,p)=>a+p.length,0)<500)throw new Error('This PDF has no readable text. It is probably scanned images, so it can’t be searched.');
+  const title=file.name.replace(/\.pdf$/i,'').replace(/[_]+/g,' ').trim().slice(0,90)||'Textbook';
+  const id=rid(),data={title,pages};let assetId=null;
+  if(assets){
+   const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
+   if(blob.size<=20*1024*1024){set('Saving to your account…',1);try{assetId=(await assets.upload(blob,{type:'application/json'})).id}catch{toast('Could not save the book to your account, so it stays in this browser.')}}
+   else toast('This book is too large to sync, so it stays in this browser.');
+  }
+  await idb.put(id,data);TEXT[id]=buildIndex(pages);
+  const b={id,moduleId:m.id,title,pages:pages.length,assetId,added:today()};
+  BOOKS.push(b);putItem('books',b);toast(`Added “${title}” (${pages.length} pages)`);paneRefresh(m,'books');
+ }catch(e){if(prog.isConnected)prog.innerHTML=`<p class="warn" style="margin-top:10px">${esc(e?.message||'Could not read this file.')}</p>`}
+}
+async function runSearch(m,q){
+ const out=$('#sres');if(!q.trim())return;out.innerHTML='<p class="muted">Searching…</p>';
+ const terms=[...new Set(toks(q))];const hits=[];
+ for(const b of modBooks(m.id)){try{const ix=await bookIx(b);for(const h of search(ix,q,8))hits.push({...h,b,ix})}catch{}}
+ hits.sort((a,b)=>b.s-a.s);
+ if(!hits.length){out.innerHTML='<p class="muted" style="margin-top:10px">No matches.</p>';return}
+ const re=terms.length?new RegExp('\\b('+terms.join('|')+')','gi'):null;
+ out.innerHTML=`<ul class="hits">${hits.slice(0,8).map(h=>{const pg=h.ix.pages[h.i],lo=pg.toLowerCase();let at=Math.min(...terms.map(t=>{const k=lo.indexOf(t);return k<0?1e9:k}));if(at>1e8)at=0;const snip=(at>140?'…':'')+pg.slice(Math.max(0,at-140),at+260)+'…';return `<li><b>${esc(h.b.title)} · p. ${h.i+1}</b>${re?esc(snip).replace(re,'<mark>$1</mark>'):esc(snip)}</li>`}).join('')}</ul>`;
+}
+
+/* ---------- events ---------- */
+function arm(btn){if(btn.dataset.arm)return true;btn.dataset.arm='1';const t=btn.textContent;btn.textContent='Click again to confirm';setTimeout(()=>{if(btn.isConnected){delete btn.dataset.arm;btn.textContent=t}},3500);return false}
+document.addEventListener('click',async e=>{
+ const t=e.target.closest('button,a');if(!t)return;
+ const m=cur();
+ if(t.id==='tbtn')return toggleTimer();
+ if(t.dataset.go){tab=t.dataset.go;return}
+ if(t.matches('.brand,.back')){tab='tutor'}
+ if(t.dataset.tab&&m){tab=t.dataset.tab;return drawPane(m)}
+ if(t.dataset.status&&m){m.status=t.dataset.status;saveState();document.querySelectorAll('[data-status]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.status===m.status));return toast(`${m.name}: ${STAT[m.status]}`)}
+ if(t.dataset.preset){const q=$('#q');q.value=PRESETS[+t.dataset.preset][1];q.focus();q.setSelectionRange(q.value.length,q.value.length);return}
+ if(t.dataset.q&&m&&sample&&!ctl)return ask(m,t.dataset.q,null);
+ if(t.id==='clearchat'&&m){if(!arm(t))return;CHAT[m.id]=[];LS.set('mt_chat_'+m.id,[]);return drawPane(m)}
+ if(t.id==='stop')return ctl?.abort();
+ if(t.dataset.qi&&m){const Q=QUIZ[m.id];Q.picks[+t.dataset.qi]=+t.dataset.oj;const y=scrollY;drawPane(m);scrollTo(0,y);return}
+ if(t.id==='mk2cards'&&m){const Q=QUIZ[m.id];const cs=Q.qs.filter((q,i)=>Q.picks[i]!==q.answer).map(q=>newCard(m.id,q.q,q.options[q.answer]+(q.why?'\n\n'+q.why:'')));CARDS.push(...cs);cs.forEach(c=>putItem('cards',c));REV=null;t.disabled=true;t.textContent=`Added ${cs.length} card${cs.length===1?'':'s'}`;return}
+ if(t.id==='show'){REV.show=true;return drawPane(m)}
+ if(t.dataset.grade&&m){const c=CARDS.find(x=>x.id===REV.queue[0]);if(!c)return;const g=+t.dataset.grade;Object.assign(c,sched(c,g));putItem('cards',c);REV.queue.shift();if(g===0)REV.queue.push(c.id);REV.done++;REV.show=false;drawPane(m);document.querySelector('[data-tab=cards]').textContent=`Flashcards (${dueCards(m.id).length} due)`;return}
+ if(t.dataset.delcard&&m){if(!arm(t))return;dropItem('cards',t.dataset.delcard);return drawPane(m)}
+ if(t.dataset.delbook&&m){if(!arm(t))return;const b=BOOKS.find(x=>x.id===t.dataset.delbook);if(b){if(b.assetId&&assets)assets.delete(b.assetId).catch(()=>{});idb.del(b.id);delete TEXT[b.id];dropItem('books',b.id)}return route()}
+ if(t.dataset.delmod){if(!arm(t))return;const id=t.dataset.delmod;S.modules=S.modules.filter(x=>x.id!==id);CARDS.filter(c=>c.moduleId===id).forEach(c=>dropItem('cards',c.id));BOOKS.filter(b=>b.moduleId===id).forEach(b=>{if(b.assetId&&assets)assets.delete(b.assetId).catch(()=>{});idb.del(b.id);dropItem('books',b.id)});saveState();route();$('.edit')?.setAttribute('open','');return}
+});
+document.addEventListener('submit',e=>{
+ e.preventDefault();const f=e.target,m=cur();
+ if(f.id==='askf'&&m){const q=$('#q'),text=q.value.trim(),img=$('#img')?.files?.[0]||null;if(!text&&!img)return q.focus();if(!sample||ctl)return;q.value='';ask(m,text||'Please help me with the problem in this photo.',img);return}
+ if(f.id==='qzf'&&m&&sample)return makeQuiz(m,$('#qt').value.trim(),+$('#qn').value);
+ if(f.id==='genc'&&m&&sample)return genCards(m,$('#gt').value.trim());
+ if(f.id==='addc'&&m){const c=newCard(m.id,$('#cq').value.trim(),$('#ca').value.trim());if(!c.q||!c.a)return;CARDS.push(c);putItem('cards',c);REV=null;toast('Card added');return drawPane(m)}
+ if(f.id==='sf'&&m)return runSearch(m,$('#sq').value);
+ if(f.id==='addmod'){const name=$('#newname').value.trim();if(!name)return;S.modules.push({id:'mod-'+rid(),name:name.slice(0,120),year:+$('#newyear').value,status:'todo'});saveState();route();$('.edit')?.setAttribute('open','');toast('Module added')}
+});
+document.addEventListener('change',e=>{
+ const t=e.target,m=cur();
+ if(t.id==='pdf'&&m&&t.files[0])return addBook(m,t.files[0]);
+ if(t.id==='img'){$('#imgname').textContent=t.files[0]?t.files[0].name:'Attach a photo of a problem';return}
+ if(t.dataset.f){const x=S.modules.find(y=>y.id===t.dataset.id);if(!x)return;const f=t.dataset.f;
+  if(f==='name'){const v=t.value.trim();if(!v){t.value=x.name;return}x.name=v.slice(0,120)}else if(f==='year')x.year=+t.value;else x.status=t.value;
+  saveState();const open=true;route();if(open)$('.edit')?.setAttribute('open','')}
+});
+document.addEventListener('keydown',e=>{if(e.target.id==='q'&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('#askf').requestSubmit()}});
+
+boot();
+}
+</script>
+</body>
+</html>

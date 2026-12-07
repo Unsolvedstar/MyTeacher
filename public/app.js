@@ -1,0 +1,847 @@
+// My Teacher: browser side. Talks to the server in server.js (on this computer, or on Vercel).
+{
+const $ = (s, r = document) => r.querySelector(s);
+const app = $('#app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const pad = (n) => String(n).padStart(2, '0');
+const fmtD = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const today = () => fmtD(new Date());
+const shift = (ds, n) => { const [y, m, d] = ds.split('-').map(Number); return fmtD(new Date(y, m - 1, d + n)); };
+const rid = () => (Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)).replace(/[^a-z0-9]/g, '');
+const fmtMin = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`);
+const LS = {
+  get(k, f) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : f; } catch { return f; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const YEARS = { 1: 'Carry-over from Year 1', 2: 'Year 2', 3: 'Year 3' };
+const ZC = { 1: 'var(--red)', 2: 'var(--blue)', 3: 'var(--teal)' };
+const STAT = { todo: 'To do', now: 'Studying', done: 'Passed' };
+
+let S = { modules: [], log: {}, mins: {} }, BOOKS = [], CARDS = [], AI = { available: false, model: null, vision: false, reason: '' };
+let ready = false, tab = 'tutor', ctl = null, REV = null, T = LS.get('mt_timer', null);
+let PRAC = null, PLAN = null; // practice.js and plan.js, loaded at start
+let ONLINE = false, USER = null; // data kept in Supabase, and who is signed in
+const CHAT = {}, QUIZ = {};
+
+/* ---------- toast + server calls ---------- */
+let toastT = 0;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 3500); }
+
+const noServer = () => (ONLINE ? 'Can’t reach My Teacher. Check your internet connection and try again.' : 'The My Teacher server is not running. Start it again with start.bat.');
+// A 401 from the online version means the sign-in has run out: show the sign-in form.
+function signedOut(res, data) {
+  if (res.status !== 401 || !data?.login) return null;
+  showLogin();
+  const e = new Error(data.error || 'Please sign in.');
+  e.login = true;
+  return e;
+}
+async function api(method, url, body) {
+  let res;
+  try {
+    res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    throw new Error(noServer());
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw signedOut(res, data) || new Error(data.error || `Server error ${res.status}`);
+  return data;
+}
+// Read a streamed response of JSON lines.
+async function* lines(res) {
+  const rd = res.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) yield JSON.parse(l); }
+  }
+  if (buf.trim()) yield JSON.parse(buf);
+}
+
+let saveT = 0;
+function saveState() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => api('PUT', '/api/state', S).catch((e) => toast(e.message)), 400);
+}
+const putCard = (c) => api('PUT', '/api/cards/' + c.id, c).catch((e) => toast(e.message));
+
+async function boot() {
+  try {
+    [PRAC, PLAN] = await Promise.all([import('./practice.js'), import('./plan.js')]);
+  } catch {
+    toast('Part of the app failed to load. Refresh the page.');
+  }
+  try {
+    const d = await api('GET', '/api/bootstrap');
+    S = d.state; BOOKS = d.books; CARDS = d.cards; AI = d.ai; ONLINE = d.online; USER = d.user;
+    $('#sync').textContent = ONLINE ? 'Saved online' : 'Saved on this computer';
+    $('.timer').style.visibility = '';
+  } catch (e) {
+    if (e.login) return;
+    $('#sync').textContent = e.message;
+  }
+  ready = true;
+  drawAi();
+  route();
+}
+const AI_HELP = {
+  online: 'Online version: there is no AI here, so the tutor quotes your textbook and quizzes are built from its sentences. For explained answers, run My Teacher on your computer with Ollama open.',
+  'not-running': 'Textbook mode: the tutor quotes your textbook and quizzes are built from its sentences. For explained answers from a free AI on this computer, open <b>Ollama</b> from the Start menu, then press Check again.',
+  'no-models': 'Textbook mode: Ollama is running but has no AI model yet. In a terminal run <code>ollama pull llama3.2</code> (a free 2 GB download), then press Check again.',
+  'model-missing': 'Textbook mode: the model named in OLLAMA_MODEL in your <code>.env</code> file isn’t installed in Ollama. Fix the name or remove that line, restart the app, then press Check again.',
+};
+function drawAi() {
+  const bar = $('#aibar');
+  bar.hidden = AI.available;
+  if (!AI.available) bar.innerHTML = AI.reason === 'online' ? AI_HELP.online : `${AI_HELP[AI.reason] || AI_HELP['not-running']} <button type="button" class="link" id="aicheck">Check again</button>`;
+  const where = ONLINE ? 'Your data is kept in your own Supabase database.' : 'Your data stays in the app\'s data folder.';
+  $('#foot').innerHTML = esc(AI.available
+    ? `Free local AI: ${AI.model} via Ollama. Small models make mistakes, so check answers against your textbook. ${where}`
+    : `Running in textbook mode, no AI. ${where}`) +
+    (USER ? `<br>Signed in as ${esc(USER)}. <button type="button" class="link" id="signout">Sign out</button>` : '');
+}
+
+/* ---------- sign-in (online version only) ---------- */
+function showLogin(msg = '') {
+  ready = false;
+  $('#sync').textContent = 'Signed out';
+  $('.timer').style.visibility = 'hidden';
+  $('#aibar').hidden = true;
+  $('#foot').textContent = '';
+  if ($('#loginf')) { $('#lerr').textContent = msg; return; }
+  app.innerHTML = `<section class="band"><h1>My Teacher</h1><p class="lede">Sign in to open your modules.</p></section>
+  <form id="loginf" class="panel login">
+   <label for="lemail">Email address</label><input id="lemail" type="email" autocomplete="username" required>
+   <label for="lpass">Password</label><input id="lpass" type="password" autocomplete="current-password" required>
+   <button>Sign in</button><p id="lerr" class="small" role="alert">${esc(msg)}</p>
+  </form>`;
+  $('#lemail').focus();
+}
+async function signIn() {
+  const btn = $('#loginf button');
+  btn.disabled = true; $('#lerr').textContent = 'Signing in…';
+  try {
+    await api('POST', '/api/login', { email: $('#lemail').value.trim(), password: $('#lpass').value });
+    app.innerHTML = '<section class="band"><h1>My Teacher</h1><p class="lede">Loading your modules…</p></section>';
+    boot();
+  } catch (e) {
+    if (!$('#loginf')) return;
+    btn.disabled = false; $('#lerr').textContent = e.message;
+  }
+}
+async function signOut() {
+  await api('POST', '/api/logout').catch(() => {});
+  S = { modules: [], log: {}, mins: {} }; BOOKS = []; CARDS = []; USER = null;
+  for (const k of Object.keys(CHAT)) delete CHAT[k];
+  showLogin();
+}
+async function checkAi() {
+  try { AI = await api('GET', '/api/ai'); } catch (e) { toast(e.message); return; }
+  drawAi();
+  toast(AI.available ? `Local AI ready: ${AI.model}` : 'Still no local AI found.');
+  route();
+}
+
+/* ---------- maths + markdown ---------- */
+const KOPT = { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '\\[', right: '\\]', display: true }, { left: '\\(', right: '\\)', display: false }, { left: '$', right: '$', display: false }], throwOnError: false };
+function renderMath(el) { if (el && window.renderMathInElement) try { window.renderMathInElement(el, KOPT); } catch {} }
+
+// Tiny Markdown renderer: escapes everything first, keeps maths and code untouched.
+function md(src) {
+  const keep = [], hold = (h) => '\u0001' + (keep.push(h) - 1) + '\u0002';
+  let s = String(src);
+  s = s.replace(/```[\w+-]*\n?([\s\S]*?)(?:```|$)/g, (_, c) => '\n' + hold(`<pre><code>${esc(c.replace(/\n$/, ''))}</code></pre>`) + '\n');
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`));
+  s = s.replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)[^$\n]+?\$/g, (x) => hold(esc(x)));
+  s = esc(s);
+  const inl = (t) => t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g, '$1<em>$2</em>').replace(/\[(p\.\s?\d+[^\]]{0,20})\]/g, '<span class="cite">$1</span>');
+  let out = '', list = null, para = [], tbl = [];
+  const fP = () => { if (para.length) { out += `<p>${inl(para.join('<br>'))}</p>`; para = []; } };
+  const fL = () => { if (list) { out += `<${list.t}>${list.items.map((i) => `<li>${inl(i)}</li>`).join('')}</${list.t}>`; list = null; } };
+  const fT = () => {
+    if (!tbl.length) return;
+    const rows = tbl.filter((r) => !/^\|?[\s:|-]+$/.test(r)).map((r) => r.replace(/^\||\|$/g, '').split('|').map((c) => inl(c.trim())));
+    out += `<div class="scroll"><table>${rows.map((r, i) => `<tr>${r.map((c) => (i ? `<td>${c}</td>` : `<th>${c}</th>`)).join('')}</tr>`).join('')}</table></div>`;
+    tbl = [];
+  };
+  for (const raw of s.split('\n')) {
+    const l = raw.trimEnd();
+    let mm;
+    if (/^\s*\|/.test(l)) { fP(); fL(); tbl.push(l.trim()); continue; }
+    fT();
+    if (!l.trim()) { fP(); fL(); continue; }
+    if (/^\u0001\d+\u0002$/.test(l.trim()) && keep[+l.trim().slice(1, -1)].startsWith('<pre')) { fP(); fL(); out += l.trim(); continue; }
+    if ((mm = l.match(/^(#{1,4})\s+(.*)/))) { fP(); fL(); out += `<h4>${inl(mm[2])}</h4>`; continue; }
+    if ((mm = l.match(/^\s*([-*•]|\d+[.)])\s+(.*)/))) { fP(); const t = /\d/.test(mm[1]) ? 'ol' : 'ul'; if (!list || list.t !== t) { fL(); list = { t, items: [] }; } list.items.push(mm[2]); continue; }
+    if (list && /^\s{2,}\S/.test(raw)) { list.items[list.items.length - 1] += ' ' + l.trim(); continue; }
+    fL(); para.push(l);
+  }
+  fP(); fL(); fT();
+  return out.replace(/\u0001(\d+)\u0002/g, (_, i) => keep[+i]);
+}
+
+/* ---------- router ---------- */
+const cur = () => { const h = location.hash.slice(1); return h.startsWith('m-') ? S.modules.find((x) => x.id === h.slice(2)) : null; };
+function route() { if (!ready) return; const m = cur(); if (m) viewModule(m); else viewHome(); drawBar(); }
+addEventListener('hashchange', () => { REV = null; route(); scrollTo(0, 0); });
+
+/* ---------- timer ---------- */
+function drawBar() {
+  $('#ttoday').textContent = 'Today ' + fmtMin(S.log[today()] || 0);
+  const c = $('#tclock'), b = $('#tbtn');
+  if (T) {
+    const s = Math.max(0, Math.floor((Date.now() - T.start) / 1000)), h = Math.floor(s / 3600);
+    c.textContent = (h ? h + ':' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60);
+    b.textContent = 'Stop and log'; b.classList.add('on');
+  } else { c.textContent = ''; b.textContent = 'Start study session'; b.classList.remove('on'); }
+}
+setInterval(() => { if (T) drawBar(); }, 1000);
+function toggleTimer() {
+  if (!T) { T = { start: Date.now(), mod: cur()?.id || null }; LS.set('mt_timer', T); drawBar(); toast(T.mod ? 'Session started for ' + cur().name : 'Session started'); return; }
+  const min = Math.min(600, Math.round((Date.now() - T.start) / 60000)), d = today(), mod = T.mod;
+  T = null; LS.set('mt_timer', null);
+  if (min >= 1) {
+    S.log[d] = (S.log[d] || 0) + min;
+    if (mod && S.modules.some((x) => x.id === mod)) S.mins[mod] = (S.mins[mod] || 0) + min;
+    saveState(); toast(`Logged ${fmtMin(min)}. Well done.`);
+  } else toast('Under a minute, so nothing was logged.');
+  if (cur()) { drawBar(); const mm = $('#mmins'); if (mm) mm.textContent = fmtMin(S.mins[cur().id] || 0) + ' studied'; } else route();
+}
+
+/* ---------- home ---------- */
+const dueCards = (mid) => { const t = today(); return CARDS.filter((c) => c.moduleId === mid && c.due <= t); };
+const modBooks = (mid) => BOOKS.filter((b) => b.moduleId === mid);
+function zone(y) {
+  const ms = S.modules.filter((m) => m.year === y);
+  if (!ms.length) return '';
+  return `<div class="zone" style="--z:${ZC[y]}"><div class="zh"><h2>${YEARS[y]}</h2><span>${ms.filter((m) => m.status === 'done').length} of ${ms.length} passed</span></div>
+  <ol class="line">${ms.map((m) => `<li class="st ${m.status}"><a href="#m-${esc(m.id)}"><i></i><span>${esc(m.name)}</span>${m.status === 'now' ? '<b>Studying now</b>' : ''}</a></li>`).join('')}</ol></div>`;
+}
+function heat() {
+  const t = today(), [y, mo, d] = t.split('-').map(Number), dow = (new Date(y, mo - 1, d).getDay() + 6) % 7, n = 14 * 7 + dow + 1, start = shift(t, -(n - 1));
+  let cells = '', week = 0, streak = 0;
+  for (let i = 0; i < n; i++) {
+    const ds = shift(start, i), v = S.log[ds] || 0, l = v === 0 ? '' : v < 20 ? 'l1' : v < 45 ? 'l2' : v < 90 ? 'l3' : 'l4';
+    cells += `<i class="${l}${ds === t ? ' t' : ''}" title="${ds}: ${v} min"></i>`;
+  }
+  for (let i = 0; i <= dow; i++) week += S.log[shift(t, -i)] || 0;
+  for (let i = S.log[t] ? 0 : 1; i < 400 && S.log[shift(t, -i)]; i++) streak++;
+  const total = Object.values(S.log).reduce((a, b) => a + (+b || 0), 0);
+  return `<h3>Study log</h3><div class="figs"><div><b>${fmtMin(week)}</b><span>this week</span></div><div><b>${streak} day${streak === 1 ? '' : 's'}</b><span>current streak</span></div><div><b>${fmtMin(total)}</b><span>all time</span></div></div>
+  <div class="heat" role="img" aria-label="Minutes studied each day over the last 15 weeks">${cells}</div><p class="small">Each square is a day, Monday at the top. Use the session timer at the top to fill it in.</p>`;
+}
+function viewHome() {
+  const ms = S.modules, left = ms.filter((m) => m.status !== 'done').length, done = ms.length - left, now = ms.filter((m) => m.status === 'now');
+  const due = ms.map((m) => [m, dueCards(m.id).length]).filter((x) => x[1]);
+  const plansOpen = !!$('#plans')?.open;
+  app.innerHTML = `<section class="band head"><div class="wrap"><h1>${left} module${left === 1 ? '' : 's'} to go</h1>
+  <p class="lede">${now.length ? 'Studying now: ' + now.map((m) => `<a href="#m-${esc(m.id)}">${esc(m.name)}</a>`).join(', ') : 'Pick a module on the map to start.'} · ${done} passed</p></div></section>
+  ${PLAN ? `<section class="band" aria-label="Today"><div class="wrap">${todayHTML()}</div></section>` : ''}
+  <section class="band" aria-label="Degree route map"><div class="wrap">${[1, 2, 3].map(zone).join('')}
+  <p class="small mapnote">This module list came from an AI chat, not your academic record. Correct it under “Edit module list” once your student advisor confirms your credits.</p></div></section>
+  <section class="band"><div class="wrap two"><div class="panel"><h3>Flashcards due today</h3>${due.length ? `<ul class="due">${due.map(([m, n]) => `<li><a href="#m-${esc(m.id)}" data-go="cards">${esc(m.name)}</a><b>${n}</b></li>`).join('')}</ul>` : '<p class="muted">Nothing due. Open a module and make cards from your textbook in its Flashcards tab.</p>'}</div>
+  <div class="panel">${heat()}</div></div></section>
+  <section class="band"><div class="wrap"><details class="panel edit"><summary>Edit module list</summary>
+  <div class="scroll"><table><thead><tr><th>Module</th><th>Year</th><th>Status</th><th></th></tr></thead><tbody>${ms.map((m) => `<tr><td><label class="sr" for="n-${esc(m.id)}">Name</label><input id="n-${esc(m.id)}" data-f="name" data-id="${esc(m.id)}" value="${esc(m.name)}"></td>
+  <td><select data-f="year" data-id="${esc(m.id)}" aria-label="Year">${[1, 2, 3].map((y) => `<option value="${y}"${m.year === y ? ' selected' : ''}>${YEARS[y]}</option>`).join('')}</select></td>
+  <td><select data-f="status" data-id="${esc(m.id)}" aria-label="Status">${Object.entries(STAT).map(([k, v]) => `<option value="${k}"${m.status === k ? ' selected' : ''}>${v}</option>`).join('')}</select></td>
+  <td><button type="button" class="ghost" data-delmod="${esc(m.id)}">Remove</button></td></tr>`).join('')}</tbody></table></div>
+  <form id="addmod" class="row" style="margin-top:14px"><div class="grow"><label for="newname">Add a module</label><input id="newname" placeholder="Module name" required></div>
+  <div><label for="newyear">Year</label><select id="newyear">${[1, 2, 3].map((y) => `<option value="${y}"${y === 2 ? ' selected' : ''}>${YEARS[y]}</option>`).join('')}</select></div><button class="primary" style="align-self:end">Add</button></form>
+  </details></div></section>`;
+  if (plansOpen) $('#plans')?.setAttribute('open', '');
+}
+
+/* ---------- today's plan ---------- */
+const DUE = (mid) => dueCards(mid).length;
+const modName = (mid) => S.modules.find((m) => m.id === mid)?.name || '';
+// Keep today's plan up to date. Once a task is ticked the plan stays put for
+// the day (only finished tasks are kept when it is rebuilt).
+function refreshPlan(force = false) {
+  if (!PLAN) return;
+  const t = today(), before = JSON.stringify(S.plan);
+  let plan = S.plan?.date === t ? S.plan : null;
+  if (plan) for (const k of plan.tasks) if (k.kind === 'cards' && !k.done && !DUE(k.mid)) k.done = true; // all reviewed
+  const keep = plan ? plan.tasks.filter((k) => k.done) : [];
+  if (!plan || force || !keep.length) S.plan = { date: t, tasks: PLAN.planTasks({ state: S, books: BOOKS, dueCount: DUE, today: t, keep }) };
+  if (JSON.stringify(S.plan) !== before) saveState();
+}
+function setDone(key, done) {
+  const k = S.plan?.date === today() && S.plan.tasks.find((x) => x.key === key);
+  if (!k || k.done === done) return;
+  k.done = done;
+  if (k.kind === 'read') {
+    // Ticking a reading task moves the bookmark on; unticking moves it back.
+    const r = S.read[k.mid];
+    if (done) S.read[k.mid] = { book: k.book, page: k.to + 1 };
+    else if (r && r.book === k.book && r.page === k.to + 1) S.read[k.mid] = { book: k.book, page: k.from };
+  }
+  saveState();
+}
+const longDate = (ds) => { const [y, m, d] = ds.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-ZA', { weekday: 'long', day: 'numeric', month: 'long' }); };
+const inDays = (n) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+function todayHTML() {
+  refreshPlan();
+  const t = today(), mins = S.week[PLAN.weekday(t)] || 0, tasks = S.plan.tasks;
+  const doneMin = tasks.filter((k) => k.done).reduce((a, k) => a + k.min, 0), allMin = tasks.reduce((a, k) => a + k.min, 0);
+  const active = S.modules.filter((m) => m.status === 'now');
+  const soon = PLAN.upcoming(S, t);
+  const notes = PLAN.paceNotes({ state: S, books: BOOKS, today: t });
+  const body = !mins
+    ? `<p class="muted">Rest day: nothing planned. Change your study week under “Plan settings” if you want to study today.</p>`
+    : !tasks.length
+      ? `<p class="muted">${active.length ? 'Nothing to plan yet.' : 'Open a module and press <b>Studying</b> to get a daily plan for it.'}</p>`
+      : `<ul class="tasks">${tasks.map((k, i) => `<li class="task${k.done ? ' done' : ''}"><button type="button" class="tick" data-tick="${i}" aria-pressed="${k.done}" aria-label="${k.done ? 'Mark not done' : 'Mark done'}: ${esc(k.text)}">✓</button>
+        <div class="grow"><b>${esc(k.text)}</b><small>${esc(modName(k.mid))} · about ${k.min} min</small></div>${k.done ? '' : `<button type="button" data-start="${i}">Start</button>`}</li>`).join('')}</ul>
+        <p class="small">${doneMin} of ${allMin} minutes done. Start begins the session timer for that module.</p>`;
+  return `<div class="panel today"><div class="th"><h2>Today</h2><span>${esc(longDate(t))} · ${mins ? `${mins} min planned` : 'rest day'}</span></div>
+  ${body}
+  ${notes.map((n) => `<p class="pace${n.tight ? ' tight' : ''}">${esc(n.text)}${n.tight ? ' That is more than your usual study time, so focus on the chapters your lecturer says are examinable, or add time to your week.' : ''}</p>`).join('')}
+  ${soon.length ? `<h3 class="soonh">Coming up</h3><ul class="soon">${soon.slice(0, 6).map((d) => `<li><b>${esc(d.label)}</b> ${esc(modName(d.moduleId))}<span>${esc(d.date)} · ${inDays(d.days)}</span></li>`).join('')}</ul>` : active.length ? '<p class="small">Add your test and exam dates under “Plan settings” so the plan knows what is most urgent.</p>' : ''}
+  ${planSettings()}</div>`;
+}
+function planSettings() {
+  const open = S.modules.filter((m) => m.status !== 'done');
+  const withBooks = S.modules.filter((m) => m.status === 'now' && modBooks(m.id).length);
+  const dates = [...S.dates].sort((a, b) => a.date.localeCompare(b.date));
+  return `<details class="plans" id="plans"><summary>Plan settings</summary>
+  <h3>Test and exam dates</h3>
+  ${dates.length ? `<ul class="soon">${dates.map((d) => `<li><b>${esc(d.label)}</b> ${esc(modName(d.moduleId))}<span>${esc(d.date)}</span><button type="button" class="ghost" data-deldate="${esc(d.id)}">Remove</button></li>`).join('')}</ul>` : '<p class="small">None yet.</p>'}
+  <form id="adddate" class="dateform"><div><label for="dmod">Module</label><select id="dmod">${open.map((m) => `<option value="${esc(m.id)}"${m.status === 'now' ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>
+  <div><label for="dlab">What</label><input id="dlab" list="dlabs" value="Exam" required maxlength="60"><datalist id="dlabs"><option>Exam</option><option>Test</option><option>Assignment</option><option>Project</option><option>Supplementary exam</option></datalist></div>
+  <div><label for="ddate">Date</label><input id="ddate" type="date" min="${today()}" required></div><button class="primary">Add date</button></form>
+  <h3>Minutes you can study each day</h3>
+  <div class="week">${PLAN.DAYS.map((d, i) => `<div><label for="wk${i}">${d}</label><input id="wk${i}" type="number" min="0" max="600" step="5" inputmode="numeric" data-week="${i}" value="${S.week[i]}"></div>`).join('')}</div>
+  <div class="row" style="margin-top:12px"><div><label for="pace">Minutes per textbook page</label><input id="pace" type="number" min="1" max="30" value="${S.pace}" style="width:120px"></div>
+  <p class="small grow" style="margin:18px 0 0">Maths and dense technical pages often take 5 minutes or more. Adjust this after a week.</p></div>
+  ${withBooks.length ? `<h3>Where you are in each book</h3>${withBooks.map((m) => { const pos = PLAN.readingPos(S, BOOKS, m.id), bs = modBooks(m.id); return `<div class="row readrow"><span class="grow">${esc(m.name)}</span>
+    ${bs.length > 1 ? `<select data-readbook="${esc(m.id)}" aria-label="Book for ${esc(m.name)}">${bs.map((b) => `<option value="${esc(b.id)}"${b.id === pos.book.id ? ' selected' : ''}>${esc(b.title)}</option>`).join('')}</select>` : `<span class="small">${esc(pos.book.title)}</span>`}
+    <label class="sr" for="rp-${esc(m.id)}">Next page to read</label><span class="small">next page</span><input id="rp-${esc(m.id)}" type="number" min="1" max="${pos.book.pages}" data-readpage="${esc(m.id)}" value="${pos.page}" style="width:100px"></div>`; }).join('')}
+    <p class="small">PDF page numbers, as shown in your PDF viewer. Ticking a reading task moves this on.</p>` : ''}
+  <p style="margin-top:14px"><button type="button" id="replan">Rebuild today’s plan</button></p></details>`;
+}
+function startTask(k) {
+  const m = S.modules.find((x) => x.id === k.mid);
+  if (!m) return;
+  if (!T) { T = { start: Date.now(), mod: m.id }; LS.set('mt_timer', T); }
+  if (k.kind === 'cards') tab = 'cards';
+  else if (k.kind === 'practice') { tab = 'practice'; PS = { topic: 'next', task: k.key }; }
+  else if (k.kind === 'book') tab = 'books';
+  else if (k.kind === 'quiz') { tab = 'quiz'; makeQuiz(m, '', 5, 'book', k.book ? { bookId: k.book, from: k.from, to: k.to } : null, k.key); }
+  else tab = 'tutor';
+  location.hash = '#m-' + m.id;
+  if (k.kind === 'read') toast(`Timer started. Open your PDF at page ${k.from}. Ask the tutor here if anything is unclear, and tick the task when you finish.`);
+  else toast('Timer started for ' + m.name);
+  if (k.kind === 'tutor') setTimeout(() => { const q = $('#q'); if (q && !q.value) { q.value = 'Teach me the first topic of this module from scratch, then give me 2 practice questions.'; q.focus(); } }, 50);
+}
+
+/* ---------- module page ---------- */
+const TABS = [['tutor', 'Tutor'], ['quiz', 'Practice quiz'], ['practice', 'Maths practice'], ['cards', 'Flashcards'], ['books', 'Textbooks']];
+const hasPractice = (m) => !!PLAN?.isMaths(m);
+const tabsFor = (m) => TABS.filter(([k]) => k !== 'practice' || hasPractice(m));
+function viewModule(m) {
+  const nb = modBooks(m.id).length;
+  if (!tabsFor(m).some(([k]) => k === tab)) tab = 'tutor';
+  const nd = PLAN ? PLAN.upcoming(S, today()).find((d) => d.moduleId === m.id) : null;
+  app.innerHTML = `<section class="band mhead" style="--z:${ZC[m.year]}"><div class="wrap"><a href="#" class="back">← All modules</a>
+  <h1>${esc(m.name)}</h1><div class="meta"><span class="chip">${YEARS[m.year]}</span><span id="mmins">${fmtMin(S.mins[m.id] || 0)} studied</span><span>${nb} textbook${nb === 1 ? '' : 's'}</span>${nd ? `<span class="chip soonchip">${esc(nd.label)} ${inDays(nd.days)}</span>` : ''}</div>
+  <div class="seg" role="group" aria-label="Module status">${Object.entries(STAT).map(([k, v]) => `<button type="button" data-status="${k}" aria-pressed="${m.status === k}">${v}</button>`).join('')}</div></div></section>
+  <nav class="tabs band" role="tablist" aria-label="Study tools">${tabsFor(m).map(([k, v]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${tab === k}">${v}${k === 'cards' ? ` (${dueCards(m.id).length} due)` : ''}</button>`).join('')}</nav>
+  <section class="band pane wrap" id="pane" style="margin:0 auto"></section>`;
+  drawPane(m);
+}
+function drawPane(m) {
+  const p = $('#pane');
+  if (!p) return;
+  document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  ({ tutor: paneTutor, quiz: paneQuiz, practice: panePractice, cards: paneCards, books: paneBooks })[tab](m, p);
+}
+const paneRefresh = (m, t) => { if (cur() === m && tab === t) drawPane(m); };
+
+/* tutor */
+const PRESETS = [['Explain from scratch', 'Explain this from scratch, as if I missed the lecture: '], ['Worked example', 'Give me a fully worked example, step by step, of: '], ['Check my working', 'Here is my working. Find the first mistake and explain it:\n'], ['Test me', 'Ask me 3 exam-style questions on this, one at a time, and mark my answers: '], ['Plan this module', 'Make me a 6-week study plan for this module, 45 minutes on weeknights and 2 hours on Saturday, using my textbook chapters if you can see them.']];
+function msgHTML(x) {
+  if (x.role === 'user') return `<div class="msg me">${esc(x.text)}${x.img ? '\n(photo attached)' : ''}</div>`;
+  return `<div class="msg ai"${x.live ? ' id="live"' : ''}><div class="md">${x.text ? md(x.text) : '<p class="muted">Thinking…</p>'}</div>${x.err || x.note ? `<p class="err">${esc(x.err || x.note)}</p>` : ''}${x.sources?.length && x.text ? `<p class="src">From your textbook: ${x.sources.map(esc).join(' · ')}</p>` : ''}</div>`;
+}
+function starter(m) {
+  const qs = m.id === 'math1a'
+    ? ['I stopped maths after Grade 9. Which school maths skills do I need before calculus, in what order?', 'What is a limit, and how do I evaluate one when direct substitution gives 0/0?', 'Explain the chain rule with three examples that get harder.', 'How do I find the maximum and minimum of a function on a closed interval?']
+    : [`What are the core ideas of ${m.name}, and which ones come up most in exams?`, 'Explain the hardest topic in this module simply, with an example.', 'What should I learn first in this module, and why?'];
+  return `<div class="starter"><p class="muted">Ask anything about ${esc(m.name)}. Some ways to start:</p>${qs.map((q) => `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
+}
+async function loadChat(m) {
+  if (CHAT[m.id]) return;
+  CHAT[m.id] = [];
+  try { CHAT[m.id] = (await api('GET', '/api/chat/' + m.id)).chat; } catch {}
+  if (cur() === m && tab === 'tutor' && !ctl) redrawChat(m);
+}
+function paneTutor(m, p) {
+  const fresh = !CHAT[m.id];
+  if (fresh) loadChat(m);
+  const chat = CHAT[m.id] || [];
+  const nb = modBooks(m.id).length;
+  const tip = !AI.available
+    ? `<p class="note">Textbook mode: the tutor finds the pages of your textbook that answer your question.${nb ? '' : ' <button type="button" class="link" data-tab="books">Add your textbook</button> first.'}</p>`
+    : !nb ? '<p class="note">No textbook added for this module yet, so answers come from the AI’s general knowledge. <button type="button" class="link" data-tab="books">Add your textbook</button> to get answers with page references.</p>' : '';
+  p.innerHTML = `${tip}
+  <div class="chat" id="chat" aria-live="polite">${chat.length ? chat.map(msgHTML).join('') : fresh ? '<p class="muted">Loading…</p>' : starter(m)}</div>
+  <form id="askf" class="ask"><div class="presets">${PRESETS.map((t, i) => `<button type="button" data-preset="${i}">${t[0]}</button>`).join('')}</div>
+  <label class="sr" for="q">Your question</label><textarea id="q" rows="3" placeholder="Ask about ${esc(m.name)}…  (Ctrl+Enter sends)"></textarea>
+  <div class="row">${AI.vision ? '<label class="file"><input type="file" id="img" accept="image/jpeg,image/png,image/webp,image/gif"><span id="imgname">Attach a photo of a problem</span></label>' : ''}<span class="grow"></span>
+  ${chat.length ? '<button type="button" id="clearchat" class="ghost">Clear chat</button>' : ''}<button type="button" id="stop" class="ghost"${ctl ? '' : ' hidden'}>Stop</button><button id="send" class="primary"${ctl ? ' disabled' : ''}>Ask</button></div></form>`;
+  renderMath($('#chat'));
+  if (chat.length) $('#chat').lastElementChild?.scrollIntoView({ block: 'nearest' });
+}
+function redrawChat(m) {
+  const c = $('#chat');
+  if (!c || cur() !== m || tab !== 'tutor') return;
+  const chat = CHAT[m.id] || [];
+  c.innerHTML = chat.length ? chat.map(msgHTML).join('') : starter(m);
+  renderMath(c);
+  const s = $('#send'), st = $('#stop');
+  if (s) s.disabled = !!ctl;
+  if (st) st.hidden = !ctl;
+  c.lastElementChild?.scrollIntoView({ block: 'nearest' });
+}
+const readImage = (file) => new Promise((ok, no) => {
+  if (file.size > 5 * 1024 * 1024) return no(new Error('That photo is over 5 MB. Take a smaller one or crop it.'));
+  const r = new FileReader();
+  r.onload = () => ok({ mediaType: file.type, data: String(r.result).split(',')[1] });
+  r.onerror = () => no(new Error('Could not read that photo.'));
+  r.readAsDataURL(file);
+});
+async function ask(m, text, file) {
+  const chat = (CHAT[m.id] ??= []);
+  let image = null;
+  try { if (file) image = await readImage(file); } catch (e) { toast(e.message); return; }
+  const question = text || 'Please help me with the problem in this photo.';
+  chat.push({ role: 'user', text: question, img: !!image });
+  const ai = { role: 'assistant', text: '', sources: [], live: true };
+  chat.push(ai);
+  ctl = new AbortController();
+  redrawChat(m);
+  try {
+    const res = await fetch('/api/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ moduleId: m.id, question, image }), signal: ctl.signal });
+    if (!res.ok) { const data = await res.json().catch(() => ({})); throw signedOut(res, data) || new Error(data.error || `Server error ${res.status}`); }
+    let pending = 0;
+    for await (const ev of lines(res)) {
+      if (ev.type === 'sources') ai.sources = ev.sources;
+      else if (ev.type === 'text') {
+        ai.text += ev.text;
+        if (!pending) pending = requestAnimationFrame(() => { pending = 0; const el = $('#live .md'); if (el) el.innerHTML = md(ai.text); });
+      } else if (ev.type === 'done') ai.note = ev.note;
+      else if (ev.type === 'error') ai.err = ev.message;
+    }
+  } catch (e) {
+    ai.err = e.name === 'AbortError' ? 'Stopped.' : e.message === 'Failed to fetch' ? noServer() : e.message;
+  }
+  ai.live = false; ctl = null;
+  redrawChat(m);
+}
+
+/* quiz */
+function quizHTML(Q) {
+  if (Q.loading) return `<p class="note">${Q.source === 'ai' ? 'The local AI is writing your quiz… this can take a minute or two.' : 'Building your quiz…'}</p>`;
+  if (Q.err) return `<p class="warn">${esc(Q.err)}</p>`;
+  const noteHtml = Q.note ? `<p class="note">${esc(Q.note)}</p>` : '';
+  const ans = Q.picks.filter((x) => x != null).length, right = Q.qs.filter((q, i) => Q.picks[i] === q.answer).length, wrong = ans - right;
+  return `${noteHtml}<p class="score">${right} of ${ans} right${ans < Q.qs.length ? ` · ${Q.qs.length - ans} to go` : ''}</p><ol class="qz">${Q.qs.map((q, i) => {
+    const pk = Q.picks[i];
+    return `<li><p class="qq">${i + 1}. ${esc(q.q)}</p><div class="opts">${q.options.map((o, j) => `<button type="button" data-qi="${i}" data-oj="${j}" class="${pk == null ? '' : j === q.answer ? 'right' : j === pk ? 'wrong' : ''}"${pk == null ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div>${pk != null ? `<p class="why">${pk === q.answer ? 'Correct.' : 'Not quite.'} ${esc(q.why)}${q.page ? ` (p. ${esc(q.page)})` : ''}</p>` : ''}</li>`;
+  }).join('')}</ol>
+  ${ans === Q.qs.length && wrong ? `<p style="margin-top:16px"><button type="button" class="primary" id="mk2cards">Turn my ${wrong} mistake${wrong === 1 ? '' : 's'} into flashcards</button></p>` : ''}`;
+}
+function paneQuiz(m, p) {
+  const Q = QUIZ[m.id];
+  p.innerHTML = `<form id="qzf" class="panel qform"><div><label for="qt">Topic</label><input id="qt" value="${esc(Q?.topic || '')}" placeholder="e.g. limits and continuity, or leave blank for a random section"></div>
+  <div><label for="qn">Questions</label><select id="qn">${[5, 8, 12].map((n) => `<option${(Q?.n || 5) === n ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+  <div><label for="qs">Written by</label><select id="qs"><option value="book">Your textbook</option><option value="ai"${AI.available ? (Q?.source === 'ai' ? ' selected' : '') : ' disabled'}>Local AI${AI.available ? '' : ' (off)'}</option></select></div>
+  <button class="primary"${Q?.loading ? ' disabled' : ''}>Make quiz</button></form>
+  <div id="qz">${Q ? quizHTML(Q) : '<p class="muted">“Your textbook” builds fill-in-the-blank questions straight from your book’s sentences, so they can’t be wrong. “Local AI” writes varied questions, but small models sometimes make mistakes.</p>'}</div>`;
+  renderMath($('#qz'));
+}
+// range: {bookId, from, to} to quiz on pages just read; task: today's plan task to tick when finished.
+async function makeQuiz(m, topic, n, source, range = null, task = null) {
+  QUIZ[m.id] = { topic, n, source, loading: true };
+  paneRefresh(m, 'quiz');
+  try {
+    const { questions, note } = await api('POST', '/api/quiz', { moduleId: m.id, topic, n, source, ...(range || {}) });
+    const pages = range ? `Questions from p. ${range.from}–${range.to}.` : '';
+    QUIZ[m.id] = { topic, n, source, note: [pages, note].filter(Boolean).join(' '), task, qs: questions, picks: questions.map(() => null) };
+  } catch (e) { QUIZ[m.id] = { topic, n, source, err: e.message }; }
+  paneRefresh(m, 'quiz');
+}
+
+/* maths practice: problems and checking come from practice.js, no AI */
+// topic: 'next' (the next step on the ladder), 'mixed', or a topic key.
+let PS = { topic: 'next' }; // also {task, prob, input, tries, hints, res, err, shown, carded, n, right, lessons}
+const PH = { expr: 'e.g. 6x^2 + 2x', antideriv: 'e.g. x^3 + 2ln(x)   (the + C is optional)', number: 'e.g. 3/4 or -5', numbers: 'e.g. 2, -3' };
+function nextProblem() {
+  const st = S.prac.topics;
+  let k = PS.topic;
+  if (k === 'next' || k === 'auto') k = PRAC.nextTopic(st);
+  else if (k === 'mixed') {
+    // Mix the topics already practised, so it is review, not new material.
+    const seen = PRAC.TOPICS.filter(([t]) => st[t]?.n);
+    const pool = seen.length ? seen : PRAC.TOPICS.slice(0, 1);
+    k = pool[Math.floor(Math.random() * pool.length)][0];
+  }
+  Object.assign(PS, { prob: PRAC.makeProblem(k), input: '', tries: 0, hints: 0, res: null, err: '', shown: false, carded: false });
+}
+// The first attempt at each problem counts towards the topic's score, and
+// only counts as right if no hints were used.
+function record(m, ok) {
+  const k = PS.prob.topic, t = (S.prac.topics[k] ??= { n: 0, ok: 0, last: '' });
+  const was = PRAC.mastered(t);
+  t.n++; if (ok) t.ok++;
+  t.last = ((t.last || '') + (ok ? 'y' : 'n')).slice(-10);
+  PS.n = (PS.n || 0) + 1; if (ok) PS.right = (PS.right || 0) + 1;
+  if (S.prac.day !== today()) { S.prac.day = today(); S.prac.dayN = 0; }
+  S.prac.dayN++;
+  if (S.prac.dayN >= 10) { const x = S.plan?.tasks.find((y) => y.kind === 'practice' && y.mid === m.id); if (x) setDone(x.key, true); }
+  if (!was && PRAC.mastered(t)) {
+    const nx = PRAC.nextTopic(S.prac.topics);
+    toast(`You’ve got ${PRAC.topicName(k)}!${PS.topic === 'next' && nx !== k ? ` Next step: ${PRAC.topicName(nx)}.` : ''}`);
+  }
+  saveState();
+}
+function panePractice(m, p) {
+  if (!PRAC || !window.math) { p.innerHTML = '<p class="warn">The maths checker didn’t load. Refresh the page.</p>'; return; }
+  if (!PS.prob) nextProblem();
+  const P = PS.prob, st = S.prac.topics, locked = PS.res === true || PS.shown;
+  const lessonOpen = (PS.lessons ??= {})[P.topic] ?? (st[P.topic]?.n || 0) < 3;
+  const chip = (k, label) => `<button type="button" data-ptopic="${k}" aria-pressed="${PS.topic === k || (k === 'next' && PS.topic === 'auto')}">${label}</button>`;
+  const tchip = ([k, label]) => chip(k, esc(label) + (PRAC.mastered(st[k]) ? ' <small>✓</small>' : st[k]?.n ? ` <small>${st[k].ok}/${st[k].n}</small>` : ''));
+  const nx = PRAC.nextTopic(st);
+  const result = PS.err ? `<p class="warn">${esc(PS.err)}</p>`
+    : PS.res === true ? `<p class="good">Correct.${PS.hints && PS.tries === 1 ? ' Next time, try it before opening the hints.' : ' Well done.'}</p>`
+    : PS.res === false && !PS.shown ? '<p class="bad">Not quite. Look for the mistake and try again, take a hint, or show the worked solution.</p>' : '';
+  const allSteps = PS.shown || PS.res === true;
+  const steps = allSteps ? P.steps : P.steps.slice(0, PS.hints);
+  const sol = steps.length
+    ? `<div class="sol"><p class="small" style="margin:8px 0 4px">${allSteps ? 'Worked solution' : `Hint ${PS.hints} of ${P.steps.length}`}</p><ol>${steps.map((x) => `<li>${md(x)}</li>`).join('')}</ol>${allSteps ? `<p>Answer: $${P.ansTex}$</p>` : ''}</div>` : '';
+  const moreHints = !locked && PS.hints < P.steps.length;
+  p.innerHTML = `<div class="panel"><div class="row"><h3 class="grow" style="margin:0">Maths practice</h3><span class="small">${PS.n ? `${PS.right || 0} of ${PS.n} right this session` : ''}</span></div>
+  <p class="small">It starts from the basics and builds up to Mathematics 1A. The computer makes each problem and checks your answer exactly; no AI is used, so the answers and worked solutions are always right. <b>Next step</b> moves you up the ladder once you get 4 of your last 5 right in a topic.</p>
+  <div class="chips" role="group" aria-label="What to practise">${chip('next', `Next step: ${esc(PRAC.topicName(nx))}`)}${chip('mixed', 'Mixed review')}</div>
+  <details class="ladder"${PS.ladder ? ' open' : ''}><summary>Choose a topic</summary>${PRAC.GROUPS.map(([g, ts]) => `<p class="small" style="margin:10px 0 2px">${esc(g)}</p><div class="chips" role="group" aria-label="${esc(g)}">${ts.map(tchip).join('')}</div>`).join('')}</details></div>
+  <details class="panel lesson" id="lesson"${lessonOpen ? ' open' : ''}><summary>The rule: ${esc(PRAC.topicName(P.topic))}</summary><div class="md">${md(PRAC.LESSONS[P.topic] || '')}</div></details>
+  <div class="panel prob"><p class="small">${esc(PRAC.topicName(P.topic))}</p><div class="pq md">${md(P.q)}</div>
+  <form id="pf" class="row"><label class="sr" for="pa">Your answer</label><input id="pa" class="grow" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${PH[P.kind]}" value="${esc(PS.input)}"${locked ? ' disabled' : ''}>
+  ${locked ? '' : '<button class="primary">Check</button>'}</form>
+  <div id="pprev" class="pprev" aria-live="polite"></div>${result}${sol}
+  <div class="row" style="margin-top:12px">${locked ? '<button type="button" class="primary" id="pnext">Next problem</button>'
+    : `${moreHints ? `<button type="button" id="phint">${PS.hints ? 'Next hint' : 'Hint'}</button>` : ''}${PS.tries || PS.hints ? '<button type="button" id="pshow">Show the full solution</button>' : ''}<button type="button" class="ghost" id="pskip">Skip</button>`}
+  ${locked ? `<button type="button" id="pcard"${PS.carded ? ' disabled' : ''}>${PS.carded ? 'Saved as a flashcard' : 'Save as a flashcard'}</button>` : ''}</div></div>
+  <details class="panel" style="margin-top:16px"><summary>How to type answers</summary><ul class="small">
+  <li>Negative numbers: <code>-5</code>. Fractions: <code>3/4</code>, <code>-7/2</code>. Several answers: <code>2, -3</code>.</li>
+  <li>Powers: <code>x^2</code>, <code>x^(-3)</code>, <code>x^(1/2)</code>. Multiply: <code>3x</code>, <code>2(x+1)</code>, <code>(x+2)(x-3)</code> or <code>3*x</code>.</li>
+  <li>Functions need brackets: <code>sin(3x)</code>, <code>ln(x)</code>, <code>sqrt(2x+1)</code>, <code>e^(2x)</code>. Note <code>e^2x</code> means $e^2 \\cdot x$.</li>
+  <li>You can start with <code>y =</code> or <code>x =</code>, and leave out <code>+ C</code>.</li>
+  <li>The line under the box shows how your answer was read, so you can catch typing slips before you press Check.</li></ul></details>`;
+  renderMath(p);
+  drawPreview();
+  if (!locked) $('#pa')?.focus({ preventScroll: true });
+  else $('#pnext')?.focus({ preventScroll: true });
+}
+function drawPreview() {
+  const el = $('#pprev');
+  if (!el || !PS.prob) return;
+  const r = PRAC.preview(PS.prob, PS.input, window.math);
+  if (r.error) { el.textContent = r.error; el.className = 'pprev err'; return; }
+  el.className = 'pprev';
+  if (!r.tex) { el.textContent = ''; return; }
+  try { window.katex.render(r.tex, el, { throwOnError: false }); } catch { el.textContent = PS.input; }
+}
+function checkPractice(m) {
+  if (PS.res === true || PS.shown) return;
+  const r = PRAC.check(PS.prob, PS.input, window.math);
+  if (r.error) { PS.err = r.error; return drawPane(m); }
+  PS.err = '';
+  if (!PS.tries) record(m, r.ok && !PS.hints);
+  PS.tries++;
+  PS.res = r.ok;
+  drawPane(m);
+}
+
+/* flashcards: a simple SM-2 style schedule */
+function sched(c, g) {
+  let iv = c.iv || 0, ease = c.ease || 2.5, reps = c.reps || 0;
+  if (g === 0) { reps = 0; iv = 0; ease = Math.max(1.3, ease - 0.2); }
+  else {
+    if (g === 1) { iv = Math.max(1, Math.round(iv * 1.2)); ease = Math.max(1.3, ease - 0.15); }
+    else if (g === 2) iv = reps === 0 ? 1 : reps === 1 ? 3 : Math.round(Math.max(iv, 1) * ease);
+    else { iv = reps === 0 ? 3 : Math.round(Math.max(iv, 1) * ease * 1.3); ease += 0.15; }
+    reps++;
+  }
+  return { iv, ease: +ease.toFixed(2), reps, due: shift(today(), iv) };
+}
+const ivLabel = (n) => (n === 0 ? 'today' : n === 1 ? '1 day' : n < 31 ? n + ' days' : Math.round(n / 30) + ' mo');
+const newCard = (mid, q, a) => ({ id: rid(), moduleId: mid, q: String(q).slice(0, 2000), a: String(a).slice(0, 4000), due: today(), iv: 0, ease: 2.5, reps: 0 });
+function paneCards(m, p) {
+  const all = CARDS.filter((c) => c.moduleId === m.id);
+  if (!REV || REV.mid !== m.id) REV = { mid: m.id, queue: dueCards(m.id).map((c) => c.id), show: false, done: 0 };
+  REV.queue = REV.queue.filter((id) => CARDS.some((c) => c.id === id));
+  const c = CARDS.find((x) => x.id === REV.queue[0]);
+  const next = all.map((x) => x.due).filter((d) => d > today()).sort()[0];
+  p.innerHTML = `${c ? `<div class="fc"><p class="cnt">${REV.queue.length} card${REV.queue.length === 1 ? '' : 's'} to go${REV.done ? ` · ${REV.done} reviewed` : ''}</p><div class="face">${esc(c.q)}</div>
+  ${REV.show ? `<div class="face back">${esc(c.a)}</div><div class="grades">${['Again', 'Hard', 'Good', 'Easy'].map((t, g) => `<button type="button" data-grade="${g}">${t}<small>${ivLabel(sched(c, g).iv)}</small></button>`).join('')}</div>` : '<button type="button" id="show" class="primary">Show answer</button>'}</div>`
+  : `<div class="fc"><div class="face">${all.length ? `All caught up.${REV.done ? ` You reviewed ${REV.done} card${REV.done === 1 ? '' : 's'}.` : ''}${next ? ` Next card due ${next}.` : ''}` : 'No cards yet. Make some from your textbook below, or add your own.'}</div></div>`}
+  <div class="two"><form id="genc" class="panel stack-form"><h3>Make 10 cards</h3><div><label for="gt">Topic</label><input id="gt" placeholder="e.g. derivative rules, or blank for a random section"></div><div class="row"><button class="primary" data-src="book">From my textbook</button>${AI.available ? '<button data-src="ai">Written by local AI</button>' : ''}</div><p class="small" id="genmsg">“From my textbook” turns your book’s definitions and key sentences into cards.</p></form>
+  <form id="addc" class="panel stack-form"><h3>Add your own card</h3><div><label for="cq">Front</label><textarea id="cq" rows="2" required></textarea></div><div><label for="ca">Back</label><textarea id="ca" rows="2" required></textarea></div><button>Add card</button></form></div>
+  ${all.length ? `<details class="panel" style="margin-top:16px"><summary>All ${all.length} cards</summary><ul class="clist">${all.map((x) => `<li><span>${esc(x.q)}</span><span class="muted">${esc(x.a)}</span><small>due ${esc(x.due)}</small><button type="button" class="ghost" data-delcard="${esc(x.id)}">Delete</button></li>`).join('')}</ul></details>` : ''}`;
+  renderMath(p);
+}
+async function genCards(m, topic, source) {
+  const msg = $('#genmsg');
+  document.querySelectorAll('#genc button').forEach((b) => { b.disabled = true; });
+  if (msg) msg.textContent = source === 'ai' ? 'The local AI is writing cards… this can take a minute or two.' : 'Building cards…';
+  try {
+    const { cards, note } = await api('POST', '/api/cards/generate', { moduleId: m.id, topic, source });
+    CARDS.push(...cards); REV = null;
+    toast(note || `Added ${cards.length} cards`);
+    paneRefresh(m, 'cards');
+  } catch (e) {
+    document.querySelectorAll('#genc button').forEach((b) => { b.disabled = false; });
+    const g = $('#genmsg');
+    if (g) g.textContent = e.message;
+  }
+}
+
+/* textbooks */
+function paneBooks(m, p) {
+  const bs = modBooks(m.id);
+  p.innerHTML = `<div class="two"><div class="panel"><h3>Textbooks for this module</h3>
+  ${bs.length ? `<ul class="books">${bs.map((b) => `<li><b>${esc(b.title)}</b><span>${esc(b.pages)} pages · added ${esc(b.added)}</span><button type="button" class="ghost" data-delbook="${esc(b.id)}">Remove</button></li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}
+  <label class="file" style="width:100%;justify-content:center"><input type="file" id="pdf" accept="application/pdf,.pdf"><span>Choose a PDF textbook</span></label>
+  <div id="prog"></div>
+  <p class="small" style="margin-top:10px">The PDF needs selectable text (scanned pages can’t be read). Use copies you own or borrowed legally. Your browser reads the PDF and only its text is kept, ${ONLINE ? 'in your Supabase database' : 'in the app’s data folder on this computer'}.</p></div>
+  <div class="panel"><h3>Search your books</h3><form id="sf" class="row"><label class="sr" for="sq">Search terms</label><input id="sq" class="grow" placeholder="e.g. chain rule" style="flex:1 1 180px"><button>Search</button></form><div id="sres">${bs.length ? '' : '<p class="muted" style="margin-top:10px">Add a textbook to search it.</p>'}</div></div></div>`;
+}
+// The browser reads the PDF with pdf.js, then sends the text in batches
+// (an online server only accepts a few megabytes per request).
+let PDFJS = null;
+async function readPdf(file, onPage) {
+  if (!PDFJS) {
+    PDFJS = await import('/vendor/pdfjs/pdf.min.mjs');
+    PDFJS.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+  }
+  const doc = await PDFJS.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, disableFontFace: true }).promise;
+  const pages = [];
+  try {
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n);
+      let s = '';
+      for (const item of (await page.getTextContent()).items) s += (item.str || '') + (item.hasEOL ? '\n' : ' ');
+      pages.push(s.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim());
+      page.cleanup();
+      onPage(n, doc.numPages);
+    }
+  } finally {
+    await doc.destroy();
+  }
+  return pages;
+}
+async function addBook(m, file) {
+  const prog = $('#prog');
+  const set = (t, f) => { if (prog.isConnected) prog.innerHTML = `<div class="prog"><i style="width:${Math.round(f * 100)}%"></i></div><p class="small">${esc(t)}</p>`; };
+  let book = null, last = 0;
+  set('Opening the PDF…', 0);
+  try {
+    let pages;
+    try {
+      pages = await readPdf(file, (n, total) => { if (n === total || Date.now() - last > 200) { last = Date.now(); set(`Reading page ${n} of ${total}…`, (n / total) * 0.5); } });
+    } catch (e) {
+      throw new Error(/password/i.test(`${e?.name} ${e?.message}`) ? 'That PDF is password-protected, so it can’t be read.' : 'That file could not be opened as a PDF (it may be damaged).');
+    }
+    if (pages.reduce((a, p) => a + p.length, 0) < 500) throw new Error('This PDF has no readable text. It is probably scanned images, so it can’t be searched.');
+    ({ book } = await api('POST', '/api/books', { moduleId: m.id, title: file.name, pages: pages.length }));
+    for (let from = 1; from <= pages.length; ) {
+      const batch = [];
+      let size = 0;
+      while (from + batch.length <= pages.length && batch.length < 200) {
+        const p = pages[from - 1 + batch.length];
+        if (batch.length && size + p.length > 700000) break;
+        batch.push(p); size += p.length;
+      }
+      await api('POST', `/api/books/${book.id}/pages`, { from, pages: batch });
+      from += batch.length;
+      set(`Saving page ${from - 1} of ${pages.length}…`, 0.5 + (0.45 * (from - 1)) / pages.length);
+    }
+    set('Getting it ready to search…', 0.97);
+    const done = (await api('POST', `/api/books/${book.id}/finish`)).book;
+    book = null;
+    BOOKS.push(done); toast(`Added “${done.title}” (${done.pages} pages)`); route();
+  } catch (e) {
+    if (book) api('DELETE', '/api/books/' + book.id).catch(() => {});
+    if (e.login) return;
+    if (prog.isConnected) prog.innerHTML = `<p class="warn" style="margin-top:10px">${esc(e.message)}</p>`;
+  }
+}
+async function runSearch(m, q) {
+  const out = $('#sres');
+  if (!q.trim()) return;
+  out.innerHTML = '<p class="muted">Searching…</p>';
+  try {
+    const { hits } = await api('GET', `/api/search?moduleId=${encodeURIComponent(m.id)}&q=${encodeURIComponent(q)}`);
+    if (!hits.length) { out.innerHTML = '<p class="muted" style="margin-top:10px">No matches.</p>'; return; }
+    const terms = [...new Set((q.toLowerCase().match(/[a-z0-9]+/g) || []).filter((w) => w.length > 1))];
+    const re = terms.length ? new RegExp('\\b(' + terms.join('|') + ')', 'gi') : null;
+    out.innerHTML = `<ul class="hits">${hits.map((h) => `<li><b>${esc(h.title)} · p. ${esc(h.page)}</b>${re ? esc(h.text).replace(re, '<mark>$1</mark>') : esc(h.text)}</li>`).join('')}</ul>`;
+  } catch (e) { out.innerHTML = `<p class="warn" style="margin-top:10px">${esc(e.message)}</p>`; }
+}
+
+/* ---------- events ---------- */
+function arm(btn) {
+  if (btn.dataset.arm) return true;
+  btn.dataset.arm = '1';
+  const t = btn.textContent;
+  btn.textContent = 'Click again to confirm';
+  setTimeout(() => { if (btn.isConnected) { delete btn.dataset.arm; btn.textContent = t; } }, 3500);
+  return false;
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button,a');
+  if (!t) return;
+  const m = cur();
+  if (t.id === 'tbtn') return toggleTimer();
+  if (t.id === 'aicheck') return checkAi();
+  if (t.id === 'signout') return signOut();
+  if (t.dataset.go) { tab = t.dataset.go; return; }
+  if (t.matches('.brand,.back')) tab = 'tutor';
+  if (t.dataset.tick) { const k = S.plan.tasks[+t.dataset.tick]; if (k) setDone(k.key, !k.done); return route(); }
+  if (t.dataset.start) { const k = S.plan.tasks[+t.dataset.start]; if (k) startTask(k); return; }
+  if (t.dataset.deldate) { if (!arm(t)) return; S.dates = S.dates.filter((d) => d.id !== t.dataset.deldate); refreshPlan(true); saveState(); return route(); }
+  if (t.id === 'replan') { refreshPlan(true); route(); return toast('Today’s plan rebuilt'); }
+  if (t.dataset.ptopic && m) { PS.topic = t.dataset.ptopic; PS.ladder = !!t.closest('.ladder'); nextProblem(); return drawPane(m); }
+  if (t.id === 'phint' && m) { PS.hints = Math.min(PS.prob.steps.length, (PS.hints || 0) + 1); return drawPane(m); }
+  if ((t.id === 'pnext' || t.id === 'pskip') && m) { nextProblem(); return drawPane(m); }
+  if (t.id === 'pshow' && m) { PS.shown = true; return drawPane(m); }
+  if (t.id === 'pcard' && m && PS.prob) {
+    const c = newCard(m.id, PS.prob.q, `Answer: $${PS.prob.ansTex}$\n\n${PS.prob.steps.join('\n')}`);
+    CARDS.push(c); putCard(c); REV = null; PS.carded = true;
+    t.disabled = true; t.textContent = 'Saved as a flashcard';
+    return;
+  }
+  if (t.dataset.tab && m) { tab = t.dataset.tab; return drawPane(m); }
+  if (t.dataset.status && m) {
+    m.status = t.dataset.status; saveState();
+    document.querySelectorAll('[data-status]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.status === m.status));
+    return toast(`${m.name}: ${STAT[m.status]}`);
+  }
+  if (t.dataset.preset) { const q = $('#q'); q.value = PRESETS[+t.dataset.preset][1]; q.focus(); q.setSelectionRange(q.value.length, q.value.length); return; }
+  if (t.dataset.q && m && !ctl) return ask(m, t.dataset.q, null);
+  if (t.id === 'clearchat' && m) { if (!arm(t)) return; CHAT[m.id] = []; api('DELETE', '/api/chat/' + m.id).catch((er) => toast(er.message)); return drawPane(m); }
+  if (t.id === 'stop') return ctl?.abort();
+  if (t.dataset.qi && m) {
+    const Q = QUIZ[m.id]; Q.picks[+t.dataset.qi] = +t.dataset.oj;
+    if (Q.task && Q.picks.every((x) => x != null)) setDone(Q.task, true);
+    const y = scrollY; drawPane(m); scrollTo(0, y); return;
+  }
+  if (t.id === 'mk2cards' && m) {
+    const Q = QUIZ[m.id];
+    const cs = Q.qs.filter((q, i) => Q.picks[i] !== q.answer).map((q) => newCard(m.id, q.q, q.options[q.answer] + (q.why ? '\n\n' + q.why : '')));
+    CARDS.push(...cs); cs.forEach(putCard); REV = null;
+    t.disabled = true; t.textContent = `Added ${cs.length} card${cs.length === 1 ? '' : 's'}`;
+    return;
+  }
+  if (t.id === 'show') { REV.show = true; return drawPane(m); }
+  if (t.dataset.grade && m) {
+    const c = CARDS.find((x) => x.id === REV.queue[0]);
+    if (!c) return;
+    const g = +t.dataset.grade;
+    Object.assign(c, sched(c, g)); putCard(c);
+    REV.queue.shift(); if (g === 0) REV.queue.push(c.id);
+    REV.done++; REV.show = false; drawPane(m);
+    const tb = document.querySelector('[data-tab=cards]');
+    if (tb) tb.textContent = `Flashcards (${dueCards(m.id).length} due)`;
+    return;
+  }
+  if (t.dataset.delcard && m) { if (!arm(t)) return; const id = t.dataset.delcard; CARDS = CARDS.filter((c) => c.id !== id); api('DELETE', '/api/cards/' + id).catch((er) => toast(er.message)); return drawPane(m); }
+  if (t.dataset.delbook && m) { if (!arm(t)) return; const id = t.dataset.delbook; BOOKS = BOOKS.filter((b) => b.id !== id); api('DELETE', '/api/books/' + id).catch((er) => toast(er.message)); return route(); }
+  if (t.dataset.delmod) {
+    if (!arm(t)) return;
+    const id = t.dataset.delmod;
+    S.modules = S.modules.filter((x) => x.id !== id);
+    CARDS = CARDS.filter((c) => c.moduleId !== id); BOOKS = BOOKS.filter((b) => b.moduleId !== id); delete CHAT[id];
+    S.dates = S.dates.filter((d) => d.moduleId !== id); delete S.read[id];
+    if (S.plan) S.plan.tasks = S.plan.tasks.filter((k) => k.mid !== id);
+    saveState(); api('DELETE', `/api/modules/${id}/data`).catch((er) => toast(er.message));
+    route(); $('.edit')?.setAttribute('open', '');
+  }
+});
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.target, m = cur();
+  if (f.id === 'loginf') return signIn();
+  if (f.id === 'askf' && m) {
+    const q = $('#q'), text = q.value.trim(), img = $('#img')?.files?.[0] || null;
+    if (!text && !img) return q.focus();
+    if (ctl) return;
+    q.value = '';
+    if ($('#img')) { $('#img').value = ''; $('#imgname').textContent = 'Attach a photo of a problem'; }
+    return ask(m, text, img);
+  }
+  if (f.id === 'qzf' && m) return makeQuiz(m, $('#qt').value.trim(), +$('#qn').value, $('#qs').value);
+  if (f.id === 'genc' && m) return genCards(m, $('#gt').value.trim(), e.submitter?.dataset.src || 'book');
+  if (f.id === 'addc' && m) {
+    const c = newCard(m.id, $('#cq').value.trim(), $('#ca').value.trim());
+    if (!c.q || !c.a) return;
+    CARDS.push(c); putCard(c); REV = null; toast('Card added');
+    return drawPane(m);
+  }
+  if (f.id === 'sf' && m) return runSearch(m, $('#sq').value);
+  if (f.id === 'pf' && m) { PS.input = $('#pa').value; return checkPractice(m); }
+  if (f.id === 'adddate') {
+    const date = $('#ddate').value, moduleId = $('#dmod').value, label = $('#dlab').value.trim().slice(0, 60) || 'Exam';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !moduleId) return;
+    S.dates.push({ id: rid(), moduleId, label, date });
+    refreshPlan(true); saveState(); route(); toast(`Added: ${label} for ${modName(moduleId)} on ${date}`);
+    return;
+  }
+  if (f.id === 'addmod') {
+    const name = $('#newname').value.trim();
+    if (!name) return;
+    S.modules.push({ id: 'mod-' + rid(), name: name.slice(0, 120), year: +$('#newyear').value, status: 'todo' });
+    saveState(); route(); $('.edit')?.setAttribute('open', ''); toast('Module added');
+  }
+});
+document.addEventListener('change', (e) => {
+  const t = e.target, m = cur();
+  if (t.id === 'pdf' && m && t.files[0]) return addBook(m, t.files[0]);
+  if (t.id === 'img') { $('#imgname').textContent = t.files[0] ? t.files[0].name : 'Attach a photo of a problem'; return; }
+  if (t.dataset.week || t.id === 'pace' || t.dataset.readpage || t.dataset.readbook) {
+    const n = Math.round(Number(t.value));
+    if (t.dataset.week) S.week[+t.dataset.week] = Number.isFinite(n) ? Math.min(600, Math.max(0, n)) : 0;
+    else if (t.id === 'pace') S.pace = Number.isFinite(n) ? Math.min(30, Math.max(1, n)) : 4;
+    else if (t.dataset.readbook) S.read[t.dataset.readbook] = { book: t.value, page: 1 };
+    else {
+      const pos = PLAN.readingPos(S, BOOKS, t.dataset.readpage);
+      if (pos) S.read[t.dataset.readpage] = { book: pos.book.id, page: Math.min(pos.book.pages + 1, Math.max(1, Number.isFinite(n) ? n : 1)) };
+    }
+    refreshPlan(true); saveState(); return route();
+  }
+  if (t.dataset.f) {
+    const x = S.modules.find((y) => y.id === t.dataset.id);
+    if (!x) return;
+    const f = t.dataset.f;
+    if (f === 'name') { const v = t.value.trim(); if (!v) { t.value = x.name; return; } x.name = v.slice(0, 120); }
+    else if (f === 'year') x.year = +t.value;
+    else x.status = t.value;
+    saveState(); route(); $('.edit')?.setAttribute('open', '');
+  }
+});
+// Remember whether the lesson and topic list are open when the pane redraws.
+document.addEventListener('toggle', (e) => {
+  if (e.target.id === 'lesson' && PS.prob) (PS.lessons ??= {})[PS.prob.topic] = e.target.open;
+  else if (e.target.classList?.contains('ladder')) PS.ladder = e.target.open;
+}, true);
+document.addEventListener('input', (e) => { if (e.target.id === 'pa') { PS.input = e.target.value; drawPreview(); } });
+document.addEventListener('keydown', (e) => { if (e.target.id === 'q' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#askf').requestSubmit(); } });
+
+boot();
+}

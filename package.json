@@ -1,0 +1,27 @@
+{
+  "name": "my-teacher",
+  "version": "1.0.0",
+  "description": "A study companion for my remaining BSc IT (Data Science) modules: a free tutor grounded in my textbooks (textbook mode, or a local AI through Ollama), practice quizzes, flashcards and a study log.",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "open": "node server.js --open",
+    "test": "node --test test/",
+    "import": "node scripts/import-book.mjs",
+    "push-to-supabase": "node scripts/push-to-supabase.mjs",
+    "vendor": "node scripts/vendor.mjs",
+    "postinstall": "node scripts/vendor.mjs",
+    "build": "node scripts/vendor.mjs"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "katex": "^0.19.1",
+    "mathjs": "^15.3.0",
+    "pdfjs-dist": "^4.10.38"
+  }
+}

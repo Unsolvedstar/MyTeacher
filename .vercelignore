@@ -1,0 +1,8 @@
+# Not needed online: your local data and textbook files stay on this computer
+# (copy the data with npm run push-to-supabase instead).
+data/
+textbooks/
+artifact/
+test/
+.env
+*.tmp
