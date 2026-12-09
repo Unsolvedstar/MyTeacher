@@ -26,14 +26,129 @@ export function upcoming(state, today) {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-// Where the student is reading in a module: {book, page}, checked against the books.
-export function readingPos(state, books, mid) {
+/* ---------- chapters ---------- */
+// Front and back matter: left out of the plan unless the student ticks it.
+const MATTER = /^(cover|title( page)?|half title|blank page|copyright|(brief |detailed |table of )?contents|preface|foreword|dedication|acknowledg|accessibility|about (the|this)|index|answer key|answers|solutions|bibliography|references|further reading|glossary|appendix|appendices|colophon|licen[cs]e|list of|credits|errata|versioning)\b/i;
+const FRONT = /^(contents|table of contents|brief contents|preface|foreword)\b/i; // everything before these is front matter
+const BACK = /^(appendix|appendices|answer key|index|bibliography|references|glossary|about the authors?)\b/i; // everything from these on is back matter
+const bare = (t) => t.replace(/^[\d.\s]+/, '');
+
+/**
+ * The chapters of a book, from the table of contents in its PDF:
+ * [{t, from, to, matter}], in page order. Empty when the book has none.
+ * book.toc is [{t, p, d}]: title, PDF page and depth (0 = chapter, 1 = section).
+ */
+export function chaptersOf(book) {
+  const toc = (Array.isArray(book?.toc) ? book.toc : []).filter((x) => x.p >= 1 && x.p <= book.pages);
+  const top = toc.filter((x) => x.d === 0);
+  const picks = [];
+  toc.forEach((x, i) => {
+    if (x.d !== 0) return;
+    const kids = [];
+    for (let j = i + 1; j < toc.length && toc[j].d > 0; j++) if (toc[j].d === 1) kids.push(toc[j]);
+    const next = top[top.indexOf(x) + 1]?.p ?? book.pages + 1;
+    // A part ("Part 1 – Learning the Shell"), or one entry holding most of the
+    // book, or only a couple of entries: the chapters are the entries inside.
+    if (kids.length && (/^part\b/i.test(x.t) || (kids.length >= 2 && (next - x.p > book.pages * 0.4 || top.length < 3)))) picks.push(...kids);
+    else picks.push(x);
+  });
+  const list = [];
+  for (const x of picks.sort((a, b) => a.p - b.p)) {
+    // Two entries on one page (a chapter and its author's name): keep the first.
+    if (!list.length || list[list.length - 1].from !== x.p) list.push({ t: x.t, from: x.p });
+  }
+  const front = list.findLastIndex((c) => FRONT.test(bare(c.t)));
+  const back = list.findIndex((c, i) => i > front && BACK.test(bare(c.t)));
+  return list.map((c, i) => ({
+    ...c,
+    to: (list[i + 1]?.from ?? book.pages + 1) - 1,
+    matter: i < front || (back >= 0 && i >= back) || MATTER.test(bare(c.t)),
+  }));
+}
+
+// Chapters with `on`: whether the plan covers them. Until the student picks,
+// everything but the front and back matter is in.
+export function pickedChapters(state, book) {
+  const sel = state.chap?.[book.id];
+  return chaptersOf(book).map((c) => ({ ...c, on: Array.isArray(sel) ? sel.includes(c.from) : !c.matter }));
+}
+
+// The page ranges of a book the plan covers, in order: [[from, to], ...].
+export function planRanges(state, book) {
+  const ch = pickedChapters(state, book);
+  if (!ch.length) return [[1, book.pages]];
+  const out = [];
+  for (const c of ch.filter((x) => x.on)) {
+    const last = out[out.length - 1];
+    if (last && last[1] + 1 === c.from) last[1] = c.to;
+    else out.push([c.from, c.to]);
+  }
+  return out;
+}
+
+// A module's books in reading order: the order the student set, then the rest.
+export function moduleBooks(state, books, mid) {
   const bs = books.filter((b) => b.moduleId === mid);
+  const order = state.order?.[mid] || [];
+  const rank = (b) => (order.includes(b.id) ? order.indexOf(b.id) : order.length + bs.indexOf(b));
+  return [...bs].sort((a, b) => rank(a) - rank(b));
+}
+
+// The section a page is in ("2.2 The Limit of a Function"), or ''. A section
+// without a number of its own ("Introduction") gets its chapter's name too.
+export function sectionAt(book, page) {
+  let hit = null, chapter = null;
+  for (const x of Array.isArray(book?.toc) ? book.toc : []) {
+    if (x.p > page) continue;
+    if (!hit || x.p >= hit.p) hit = x;
+    if (x.d === 0 && (!chapter || x.p >= chapter.p)) chapter = x;
+  }
+  if (!hit || MATTER.test(bare(hit.t))) return '';
+  return hit.d > 0 && chapter && !/^\d/.test(hit.t) ? `${chapter.t}: ${hit.t}` : hit.t;
+}
+
+/**
+ * Where the student is reading in a module: {book, page, range, end}.
+ * Pages outside the chosen chapters are skipped, and once a book is done the
+ * next book in the module follows. end: true when every book is read.
+ */
+export function readingPos(state, books, mid) {
+  const bs = moduleBooks(state, books, mid);
   if (!bs.length) return null;
   const pos = state.read?.[mid];
-  const book = bs.find((b) => b.id === pos?.book) || bs[0];
-  const page = book.id === pos?.book ? Math.max(1, Math.round(pos.page) || 1) : 1;
-  return { book, page };
+  let i = Math.max(0, bs.findIndex((b) => b.id === pos?.book));
+  let page = bs[i].id === pos?.book ? Math.max(1, Math.round(pos.page) || 1) : 1;
+  for (; i < bs.length; i++, page = 1) {
+    const r = planRanges(state, bs[i]).find(([, to]) => to >= page);
+    if (r) return { book: bs[i], page: Math.max(page, r[0]), range: r, end: false };
+  }
+  const last = bs[bs.length - 1];
+  return { book: last, page: last.pages + 1, range: null, end: true };
+}
+
+// Pages the plan still has to cover in a module, from the reading position on.
+export function pagesLeft(state, books, mid) {
+  const pos = readingPos(state, books, mid);
+  if (!pos || pos.end) return 0;
+  const bs = moduleBooks(state, books, mid);
+  let left = 0;
+  for (const b of bs.slice(bs.indexOf(pos.book))) {
+    for (const [from, to] of planRanges(state, b)) {
+      const a = b === pos.book ? Math.max(from, pos.page) : from;
+      if (to >= a) left += to - a + 1;
+    }
+  }
+  return left;
+}
+
+// End a reading task at the end of a section when one ends within 2 pages.
+function snapToSection(book, from, to, max) {
+  let best = to, bestD = Infinity;
+  for (const x of Array.isArray(book.toc) ? book.toc : []) {
+    const end = x.p - 1, d = Math.abs(end - to);
+    if (end > from && end <= max && d <= 2 && d < bestD) { best = end; bestD = d; }
+  }
+  return best;
 }
 
 // Study days from today up to (not including) a date.
@@ -45,7 +160,8 @@ export function studyDays(week, today, date) {
 
 /**
  * Build today's tasks.
- *   state: {modules, dates, week, pace, read, prac}
+ *   state: {modules, dates, week, pace, read, prac, chap, order}
+ *     chap: {bookId: [first page of each chapter in the plan]}, order: {moduleId: [bookId]}
  *   dueCount(moduleId): flashcards due today
  *   keep: tasks already done today; they stay, and their time is used up.
  * Returns [{key, kind, mid, text, min, done?, book?, from?, to?, topic?}]
@@ -92,14 +208,17 @@ export function planTasks({ state, books, dueCount, today, keep = [] }) {
       if (share - 5 >= 10) tasks.push({ key: `tutor:${m.id}`, kind: 'tutor', mid: m.id, text: 'Ask the tutor to teach you the first topic', min: share - 5 });
       return;
     }
-    const { book, page } = pos;
-    if (page > book.pages) {
-      tasks.push({ key: `quiz:${m.id}:end`, kind: 'quiz', mid: m.id, text: `Revision quiz on ${book.title}`, min: share });
+    const { book, page, range, end } = pos;
+    if (end) {
+      const n = moduleBooks(state, books, m.id).length;
+      tasks.push({ key: `quiz:${m.id}:end`, kind: 'quiz', mid: m.id, text: n > 1 ? `Revision quiz on your ${n} books` : `Revision quiz on ${book.title}`, min: share });
       return;
     }
     const readMin = share >= 30 ? share - 10 : share;
-    const to = Math.min(book.pages, page + Math.max(2, Math.round(readMin / pace)) - 1);
-    tasks.push({ key: `read:${m.id}:${book.id}:${page}`, kind: 'read', mid: m.id, book: book.id, from: page, to, text: `Read ${book.title}, p. ${page}–${to}`, min: readMin });
+    const to = snapToSection(book, page, Math.min(range[1], page + Math.max(2, Math.round(readMin / pace)) - 1), range[1]);
+    const where = sectionAt(book, page).slice(0, 80);
+    const text = where ? `Read ${where} (${book.title}, p. ${page}–${to})` : `Read ${book.title}, p. ${page}–${to}`;
+    tasks.push({ key: `read:${m.id}:${book.id}:${page}`, kind: 'read', mid: m.id, book: book.id, from: page, to, text, min: readMin });
     if (share >= 30) tasks.push({ key: `quiz:${m.id}:${book.id}:${page}`, kind: 'quiz', mid: m.id, book: book.id, from: page, to, text: `Quiz yourself on p. ${page}–${to}`, min: 10 });
   });
   return tasks;
@@ -117,11 +236,14 @@ export function paceNotes({ state, books, today }) {
     const d = upcoming(state, today).find((x) => x.moduleId === m.id);
     const pos = readingPos(state, books, m.id);
     if (!d || !pos) continue;
-    const left = Math.max(0, pos.book.pages - pos.page + 1);
+    const bs = moduleBooks(state, books, m.id);
+    const left = pagesLeft(state, books, m.id);
     const days = studyDays(week, today, d.date);
     const readDays = Math.max(1, days - REVISION_DAYS);
     const perDay = Math.ceil(left / readDays);
     const usual = Math.max(...week);
+    const byChapter = bs.some((b) => chaptersOf(b).length);
+    const what = byChapter ? 'in the chapters in your plan' : bs.length > 1 ? `in your ${bs.length} books` : `of ${pos.book.title}`;
     out.push({
       mid: m.id,
       left,
@@ -130,8 +252,8 @@ export function paceNotes({ state, books, today }) {
       minutes: perDay * pace,
       tight: perDay * pace > usual,
       text: left
-        ? `${m.name}: ${left} pages of ${pos.book.title} left and ${days} study day${days === 1 ? '' : 's'} before ${d.label} on ${d.date}. To finish with ${REVISION_DAYS} days left for revision, read about ${perDay} page${perDay === 1 ? '' : 's'} a study day (about ${perDay * pace} min).`
-        : `${m.name}: you have read all of ${pos.book.title}. Use the days before ${d.label} for quizzes and flashcards.`,
+        ? `${m.name}: ${left} page${left === 1 ? '' : 's'} ${what} left and ${days} study day${days === 1 ? '' : 's'} before ${d.label} on ${d.date}. To finish with ${REVISION_DAYS} days left for revision, read about ${perDay} page${perDay === 1 ? '' : 's'} a study day (about ${perDay * pace} min).`
+        : `${m.name}: you have read ${byChapter ? 'all the chapters in your plan' : bs.length > 1 ? 'all your books' : `all of ${pos.book.title}`}. Use the days before ${d.label} for quizzes and flashcards.`,
     });
   }
   return out;

@@ -1,6 +1,7 @@
-// A fake Supabase for tests: the Auth endpoints (sign in, refresh, sign out)
-// and an in-memory stand-in for the database's REST API (PostgREST), enough
-// for what My Teacher uses. Not a test file itself.
+// A fake Supabase for tests: the Auth endpoints (sign in, refresh, sign out),
+// an in-memory stand-in for the database's REST API (PostgREST) and for
+// Storage's private "books" bucket, enough for what My Teacher uses. Not a
+// test file itself.
 import http from 'node:http';
 
 export const seen = []; // database requests: {method, path, auth, apikey}
@@ -15,7 +16,7 @@ export const session = (expIn, tag) => ({
   expires_at: Math.floor(Date.now() / 1000) + expIn,
   user: { id: USER.id, email: USER.email, aud: 'authenticated', role: 'authenticated' },
 });
-export const opts = { loginExp: 3600 }; // seconds until a new sign-in's access token runs out
+export const opts = { loginExp: 3600, oldBooks: false }; // seconds until a new sign-in's access token runs out; oldBooks: no toc and pdf columns
 
 // A small in-memory stand-in for PostgREST: the query syntax the app uses
 // (select, eq/gte/lte filters, order, limit/offset, upsert, PATCH, DELETE).
@@ -36,6 +37,8 @@ function rest(method, url, body, prefer, uid, send) {
   const rows = tables[name];
   if (!rows) return send(404, { code: 'PGRST205', message: `Could not find the table 'public.${name}'` });
   const q = url.searchParams;
+  // An older database, from before the toc and pdf columns were added.
+  if (opts.oldBooks && name === 'books' && /\b(toc|pdf)\b/.test(`${q.get('select')} ${JSON.stringify(body ?? '')}`)) return send(400, { code: '42703', message: 'column books.toc does not exist' });
   const filters = [...q.entries()].filter(([k]) => !['select', 'order', 'limit', 'offset'].includes(k));
   const match = (r) => r.user_id === uid && filters.every(([k, v]) => {
     const [op, ...rest] = v.split('.');
@@ -78,11 +81,47 @@ function rest(method, url, body, prefer, uid, send) {
   send(405, {});
 }
 
+// Storage: path -> Buffer. Like the real bucket's rule, a user may only touch
+// files under a folder named after their user id.
+export const files = new Map();
+function storage(method, url, raw, uid, send) {
+  const sendBytes = (b) => send(200, null, b);
+  const own = (p) => p.split('/')[0] === uid;
+  let m;
+  if ((m = url.pathname.match(/^\/storage\/v1\/object\/list\/books$/)) && method === 'POST') {
+    const { prefix, limit = 100, offset = 0 } = JSON.parse(raw.toString() || '{}');
+    if (!own(prefix)) return send(200, []);
+    const names = new Map();
+    for (const [p, b] of files) {
+      if (!p.startsWith(prefix + '/')) continue;
+      const rest = p.slice(prefix.length + 1), name = rest.split('/')[0];
+      names.set(name, rest.includes('/') ? { name, id: null, metadata: null } : { name, id: 'x' + name, metadata: { size: b.length } });
+    }
+    return send(200, [...names.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).slice(offset, offset + limit));
+  }
+  if (url.pathname === '/storage/v1/object/books' && method === 'DELETE') {
+    const { prefixes } = JSON.parse(raw.toString() || '{}');
+    const gone = prefixes.filter((p) => own(p) && files.delete(p));
+    return send(200, gone.map((name) => ({ name })));
+  }
+  if ((m = url.pathname.match(/^\/storage\/v1\/object\/books\/(.+)$/))) {
+    const p = decodeURIComponent(m[1]);
+    if (!own(p)) return send(400, { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' });
+    if (method === 'POST') { files.set(p, Buffer.from(raw)); return send(200, { Key: 'books/' + p }); }
+    if (method === 'GET') return files.has(p) ? sendBytes(files.get(p)) : send(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+  }
+  send(404, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' });
+}
+
 export function startFakeSupabase() {
   const fake = http.createServer(async (req, res) => {
-    let body = '';
-    for await (const c of req) body += c;
-    const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks), body = raw.toString('utf8');
+    const send = (code, o, bytes) => {
+      if (bytes) { res.writeHead(code, { 'Content-Type': 'application/octet-stream' }); return res.end(bytes); }
+      res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o));
+    };
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/auth/v1/token') {
       const b = JSON.parse(body || '{}');
@@ -100,6 +139,12 @@ export function startFakeSupabase() {
       const claims = JSON.parse(Buffer.from(auth.split('.')[1] || '', 'base64url').toString() || '{}');
       if (claims.tag === 'revoked') return send(401, { code: 'PGRST303', message: 'JWT expired' });
       return rest(req.method, url, body ? JSON.parse(body) : undefined, req.headers.prefer || '', claims.sub, send);
+    }
+    if (url.pathname.startsWith('/storage/v1/')) {
+      const auth = req.headers.authorization || '';
+      seen.push({ method: req.method, path: url.pathname, auth, apikey: req.headers.apikey });
+      const claims = JSON.parse(Buffer.from(auth.split('.')[1] || '', 'base64url').toString() || '{}');
+      return storage(req.method, url, raw, claims.sub, send);
     }
     send(404, {});
   });

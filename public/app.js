@@ -19,9 +19,19 @@ const STAT = { todo: 'To do', now: 'Studying', done: 'Passed' };
 
 let S = { modules: [], log: {}, mins: {} }, BOOKS = [], CARDS = [], AI = { available: false, model: null, vision: false, reason: '' };
 let ready = false, tab = 'tutor', ctl = null, REV = null, T = LS.get('mt_timer', null);
-let PRAC = null, PLAN = null; // practice.js and plan.js, loaded at start
+let PRAC = null, PLAN = null, BOOKF = null; // practice.js, plan.js and books.js, loaded at start
 let ONLINE = false, USER = null; // data kept in Supabase, and who is signed in
 const CHAT = {}, QUIZ = {};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ---------- team colours ---------- */
+function setClub(club, save = true) {
+  const c = club === 'chelsea' ? 'chelsea' : 'pirates';
+  document.documentElement.dataset.theme = c;
+  if (save) try { localStorage.setItem('mt_theme', c); } catch {}
+  document.querySelectorAll('[data-club]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.club === c));
+}
+setClub(document.documentElement.dataset.theme, false);
 
 /* ---------- toast + server calls ---------- */
 let toastT = 0;
@@ -70,7 +80,7 @@ const putCard = (c) => api('PUT', '/api/cards/' + c.id, c).catch((e) => toast(e.
 
 async function boot() {
   try {
-    [PRAC, PLAN] = await Promise.all([import('./practice.js'), import('./plan.js')]);
+    [PRAC, PLAN, BOOKF] = await Promise.all([import('./practice.js'), import('./plan.js'), import('./books.js')]);
   } catch {
     toast('Part of the app failed to load. Refresh the page.');
   }
@@ -134,8 +144,9 @@ async function signIn() {
 }
 async function signOut() {
   await api('POST', '/api/logout').catch(() => {});
-  S = { modules: [], log: {}, mins: {} }; BOOKS = []; CARDS = []; USER = null;
+  S = { modules: [], log: {}, mins: {} }; BOOKS = []; CARDS = []; USER = null; RD = null;
   for (const k of Object.keys(CHAT)) delete CHAT[k];
+  closePdfs();
   showLogin();
 }
 async function checkAi() {
@@ -299,7 +310,7 @@ function todayHTML() {
         <p class="small">${doneMin} of ${allMin} minutes done. Start begins the session timer for that module.</p>`;
   return `<div class="panel today"><div class="th"><h2>Today</h2><span>${esc(longDate(t))} · ${mins ? `${mins} min planned` : 'rest day'}</span></div>
   ${body}
-  ${notes.map((n) => `<p class="pace${n.tight ? ' tight' : ''}">${esc(n.text)}${n.tight ? ' That is more than your usual study time, so focus on the chapters your lecturer says are examinable, or add time to your week.' : ''}</p>`).join('')}
+  ${notes.map((n) => `<p class="pace${n.tight ? ' tight' : ''}">${esc(n.text)}${n.tight ? ' That is more than your usual study time, so untick the chapters that aren’t in your exam (in each module’s Textbooks tab), or add time to your week.' : ''}</p>`).join('')}
   ${soon.length ? `<h3 class="soonh">Coming up</h3><ul class="soon">${soon.slice(0, 6).map((d) => `<li><b>${esc(d.label)}</b> ${esc(modName(d.moduleId))}<span>${esc(d.date)} · ${inDays(d.days)}</span></li>`).join('')}</ul>` : active.length ? '<p class="small">Add your test and exam dates under “Plan settings” so the plan knows what is most urgent.</p>' : ''}
   ${planSettings()}</div>`;
 }
@@ -319,9 +330,16 @@ function planSettings() {
   <p class="small grow" style="margin:18px 0 0">Maths and dense technical pages often take 5 minutes or more. Adjust this after a week.</p></div>
   ${withBooks.length ? `<h3>Where you are in each book</h3>${withBooks.map((m) => { const pos = PLAN.readingPos(S, BOOKS, m.id), bs = modBooks(m.id); return `<div class="row readrow"><span class="grow">${esc(m.name)}</span>
     ${bs.length > 1 ? `<select data-readbook="${esc(m.id)}" aria-label="Book for ${esc(m.name)}">${bs.map((b) => `<option value="${esc(b.id)}"${b.id === pos.book.id ? ' selected' : ''}>${esc(b.title)}</option>`).join('')}</select>` : `<span class="small">${esc(pos.book.title)}</span>`}
-    <label class="sr" for="rp-${esc(m.id)}">Next page to read</label><span class="small">next page</span><input id="rp-${esc(m.id)}" type="number" min="1" max="${pos.book.pages}" data-readpage="${esc(m.id)}" value="${pos.page}" style="width:100px"></div>`; }).join('')}
-    <p class="small">PDF page numbers, as shown in your PDF viewer. Ticking a reading task moves this on.</p>` : ''}
+    <label class="sr" for="rp-${esc(m.id)}">Next page to read</label><span class="small">next page</span><input id="rp-${esc(m.id)}" type="number" min="1" max="${pos.book.pages}" data-readpage="${esc(m.id)}" value="${pos.page}" style="width:100px">
+    <a class="small" href="#m-${esc(m.id)}" data-go="books">${chapterSummary(m)}</a></div>`; }).join('')}
+    <p class="small">PDF page numbers, as shown in the Read tab. Ticking a reading task moves this on.</p>` : ''}
   <p style="margin-top:14px"><button type="button" id="replan">Rebuild today’s plan</button></p></details>`;
+}
+// "6 of 13 chapters" for a module's books, or how to get chapters.
+function chapterSummary(m) {
+  let on = 0, all = 0;
+  for (const b of PLAN.moduleBooks(S, BOOKS, m.id)) { const ch = PLAN.pickedChapters(S, b); all += ch.length; on += ch.filter((c) => c.on).length; }
+  return all ? `${on} of ${all} chapters in the plan: choose` : 'Attach the PDF to plan by chapter';
 }
 function startTask(k) {
   const m = S.modules.find((x) => x.id === k.mid);
@@ -331,15 +349,18 @@ function startTask(k) {
   else if (k.kind === 'practice') { tab = 'practice'; PS = { topic: 'next', task: k.key }; }
   else if (k.kind === 'book') tab = 'books';
   else if (k.kind === 'quiz') { tab = 'quiz'; makeQuiz(m, '', 5, 'book', k.book ? { bookId: k.book, from: k.from, to: k.to } : null, k.key); }
+  else if (k.kind === 'read') { tab = 'read'; RD = { mid: m.id, bookId: k.book, page: k.from, task: k.key, text: !!LS.get('mt_rdtext', false) }; }
   else tab = 'tutor';
+  const there = location.hash === '#m-' + m.id;
   location.hash = '#m-' + m.id;
-  if (k.kind === 'read') toast(`Timer started. Open your PDF at page ${k.from}. Ask the tutor here if anything is unclear, and tick the task when you finish.`);
+  if (there) route(); // already on this module: no hashchange, so draw it now
+  if (k.kind === 'read') toast(`Timer started. Read p. ${k.from}–${k.to}, then press “I’ve read” under the page.`);
   else toast('Timer started for ' + m.name);
   if (k.kind === 'tutor') setTimeout(() => { const q = $('#q'); if (q && !q.value) { q.value = 'Teach me the first topic of this module from scratch, then give me 2 practice questions.'; q.focus(); } }, 50);
 }
 
 /* ---------- module page ---------- */
-const TABS = [['tutor', 'Tutor'], ['quiz', 'Practice quiz'], ['practice', 'Maths practice'], ['cards', 'Flashcards'], ['books', 'Textbooks']];
+const TABS = [['tutor', 'Tutor'], ['read', 'Read'], ['quiz', 'Practice quiz'], ['practice', 'Maths practice'], ['cards', 'Flashcards'], ['books', 'Textbooks']];
 const hasPractice = (m) => !!PLAN?.isMaths(m);
 const tabsFor = (m) => TABS.filter(([k]) => k !== 'practice' || hasPractice(m));
 function viewModule(m) {
@@ -357,7 +378,13 @@ function drawPane(m) {
   const p = $('#pane');
   if (!p) return;
   document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
-  ({ tutor: paneTutor, quiz: paneQuiz, practice: panePractice, cards: paneCards, books: paneBooks })[tab](m, p);
+  // On a phone the tab strip scrolls sideways: keep the open tab in sight.
+  const sel = document.querySelector('.tabs [aria-selected=true]'), strip = sel?.parentElement;
+  if (sel) {
+    const a = sel.getBoundingClientRect(), s = strip.getBoundingClientRect();
+    if (a.left < s.left || a.right > s.right) strip.scrollLeft += a.left - s.left - 16;
+  }
+  ({ tutor: paneTutor, read: paneRead, quiz: paneQuiz, practice: panePractice, cards: paneCards, books: paneBooks })[tab](m, p);
 }
 const paneRefresh = (m, t) => { if (cur() === m && tab === t) drawPane(m); };
 
@@ -425,7 +452,8 @@ async function ask(m, text, file) {
   ctl = new AbortController();
   redrawChat(m);
   try {
-    const res = await fetch('/api/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ moduleId: m.id, question, image }), signal: ctl.signal });
+    const at = ASK_AT[m.id]; delete ASK_AT[m.id];
+    const res = await fetch('/api/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ moduleId: m.id, question, image, at }), signal: ctl.signal });
     if (!res.ok) { const data = await res.json().catch(() => ({})); throw signedOut(res, data) || new Error(data.error || `Server error ${res.status}`); }
     let pending = 0;
     for await (const ev of lines(res)) {
@@ -443,6 +471,138 @@ async function ask(m, text, file) {
   redrawChat(m);
 }
 
+/* reader: a book's pages, from its PDF (kept online in blocks) or its text */
+// RD: {mid, bookId, page, task, text}: the book and page on screen, the plan
+// task being read (its key) and text-only mode, which uses less data.
+let RD = null;
+const RDPOS = LS.get('mt_rd', {}); // the last page read in each book
+const ASK_AT = {}; // moduleId -> {bookId, page}: "Ask the tutor about this page"
+let PDFJS = null, PDFDOC = null; // pdf.js, and the one book open in it: {key, doc, failed}
+let rdDraw = 0; // bumped for every page drawn, so a slow page never covers a newer one
+async function loadPdfjs() {
+  if (!PDFJS) {
+    PDFJS = await import('/vendor/pdfjs/pdf.min.mjs');
+    PDFJS.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+  }
+  return PDFJS;
+}
+function closePdfs() {
+  if (PDFDOC) PDFDOC.doc.then((d) => d.destroy()).catch(() => {});
+  PDFDOC = null;
+}
+// The pdf.js document of a book's PDF. `failed` rejects if a block can't be
+// fetched; pdf.js would otherwise wait for it forever.
+function openPdf(b) {
+  const key = b.id + ':' + b.pdf.v;
+  if (PDFDOC?.key === key) return PDFDOC;
+  closePdfs();
+  let fail;
+  const failed = new Promise((_, no) => { fail = no; });
+  failed.catch(() => {});
+  const getBlock = async (i) => {
+    let res;
+    try { res = await fetch(`/api/books/${b.id}/pdf/${b.pdf.v}/${i}`); } catch { throw new Error(noServer()); }
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw signedOut(res, d) || new Error(d.error || `Server error ${res.status}`); }
+    return res.arrayBuffer();
+  };
+  const entry = { key, failed };
+  const onError = (e) => { if (PDFDOC === entry) PDFDOC = null; fail(e); };
+  entry.doc = loadPdfjs().then((lib) => BOOKF.openBlocks(lib, b, getBlock, onError));
+  entry.doc.catch(() => { if (PDFDOC === entry) PDFDOC = null; });
+  PDFDOC = entry;
+  return entry;
+}
+function readerBook(m) {
+  const bs = PLAN.moduleBooks(S, BOOKS, m.id);
+  if (!bs.length) return null;
+  if (!RD || RD.mid !== m.id || !bs.some((b) => b.id === RD.bookId)) {
+    const pos = PLAN.readingPos(S, BOOKS, m.id);
+    RD = { mid: m.id, bookId: pos.book.id, page: Math.min(pos.book.pages, RDPOS[pos.book.id] || (pos.end ? 1 : pos.page)), task: null, text: !!LS.get('mt_rdtext', false) };
+  }
+  return bs.find((b) => b.id === RD.bookId);
+}
+function openReader(m, bookId, page) {
+  const b = BOOKS.find((x) => x.id === bookId);
+  if (!b) return;
+  RD = { mid: m.id, bookId, page: Math.min(b.pages, Math.max(1, page || RDPOS[bookId] || 1)), task: null, text: !!LS.get('mt_rdtext', false) };
+  tab = 'read';
+  drawPane(m);
+}
+function paneRead(m, p) {
+  const b = readerBook(m);
+  if (!b) { p.innerHTML = '<p class="muted">No textbook for this module yet. <button type="button" class="link" data-tab="books">Add one in the Textbooks tab</button>.</p>'; return; }
+  const bs = PLAN.moduleBooks(S, BOOKS, m.id), n = RD.page;
+  const plan = S.plan?.date === today() ? S.plan.tasks : [];
+  const task = RD.task ? plan.find((k) => k.key === RD.task) : null;
+  const quizI = task?.done ? plan.findIndex((k) => k.kind === 'quiz' && k.mid === m.id && k.from === task.from && !k.done) : -1;
+  const toc = b.toc || [], sec = PLAN.sectionAt(b, n), usePdf = !!b.pdf && !RD.text;
+  const old = usePdf ? $('#rview canvas') : null; // keep the last page on screen until the next is drawn
+  const nav = (d, label, aria) => `<button type="button" data-rgo="${d}" aria-label="${aria}"${(d < 0 ? n <= 1 : n >= b.pages) ? ' disabled' : ''}>${label}</button>`;
+  p.innerHTML = `<div class="reader">
+  <div class="rbar">
+   ${bs.length > 1 ? `<select id="rbook" aria-label="Book">${bs.map((x) => `<option value="${esc(x.id)}"${x.id === b.id ? ' selected' : ''}>${esc(x.title)}</option>`).join('')}</select>` : `<b class="rtitle">${esc(b.title)}</b>`}
+   ${toc.length ? `<select id="rtoc" aria-label="Go to a chapter or section"><option value="">${esc(sec || 'Go to a chapter…')}</option>${toc.map((x) => `<option value="${x.p}">${x.d ? '\u00a0\u00a0\u00a0' : ''}${esc(x.t)} · p. ${x.p}</option>`).join('')}</select>` : ''}
+   <div class="pager">${nav(-1, '‹', 'Previous page')}<label class="sr" for="rpage">Page</label><input id="rpage" type="number" inputmode="numeric" min="1" max="${b.pages}" value="${n}"><span class="small">of ${b.pages}</span>${nav(1, '›', 'Next page')}</div>
+  </div>
+  ${task ? `<div class="rtask"><span class="grow"><b>Today:</b> ${esc(task.text)}${n >= task.from && n <= task.to ? ` · page ${n - task.from + 1} of ${task.to - task.from + 1}` : ''}</span>
+   ${task.done ? `<span class="small">Done ✓ Bookmark moved to p. ${task.to + 1}.</span>${quizI >= 0 ? `<button type="button" class="primary" data-start="${quizI}">Quiz yourself on these pages</button>` : ''}` : `<button type="button" class="primary" id="rdone">I’ve read p. ${task.from}–${task.to}</button>`}</div>` : ''}
+  <div id="rview" class="rview${usePdf ? '' : ' txt'}"></div>
+  <div class="row rfoot">${nav(-1, '‹ Previous', 'Previous page')}${nav(1, 'Next ›', 'Next page')}<span class="grow"></span>
+   ${b.pdf ? `<label class="chk"><input type="checkbox" id="rtext"${RD.text ? ' checked' : ''}> Text only (uses less data)</label>` : ''}
+   ${AI.available ? '<button type="button" id="rask">Ask the tutor about this page</button>' : ''}</div>
+  ${b.pdf ? '' : '<p class="small">This shows the book’s text only. <button type="button" class="link" data-tab="books">Attach its PDF</button> to see the real pages, with their pictures and maths.</p>'}
+  </div>`;
+  if (old) $('#rview').append(old);
+  drawPage(b);
+}
+async function drawPage(b) {
+  const el = $('#rview'), n = RD.page, my = ++rdDraw;
+  if (!el) return;
+  const stale = () => my !== rdDraw || !el.isConnected;
+  try {
+    if (b.pdf && !RD.text) {
+      if (el.firstElementChild) el.firstElementChild.classList.add('stale');
+      else el.innerHTML = '<p class="muted rload">Loading the page…</p>';
+      const o = openPdf(b);
+      const race = (pr) => Promise.race([pr, o.failed]);
+      const doc = await race(o.doc);
+      const page = await race(doc.getPage(n));
+      if (stale()) return;
+      const w = Math.min(el.clientWidth || 800, 1000), dpr = Math.min(2, window.devicePixelRatio || 1);
+      const vp = page.getViewport({ scale: (w / page.getViewport({ scale: 1 }).width) * dpr });
+      const c = document.createElement('canvas');
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      c.setAttribute('role', 'img'); c.setAttribute('aria-label', `Page ${n} of ${b.title}. Tick “Text only” to read it as text.`);
+      await race(page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise);
+      page.cleanup();
+      if (stale()) return;
+      el.replaceChildren(c);
+    } else {
+      el.innerHTML = '<p class="muted rload">Loading the page…</p>';
+      const { pages } = await api('GET', `/api/books/${b.id}/text?from=${n}&to=${n}`);
+      if (stale()) return;
+      const t = pages[0]?.text?.trim();
+      el.innerHTML = t ? `<div class="md">${md(t.replace(/\$/g, '＄'))}</div>` : '<p class="muted">This page has no text: it may be a picture or a blank page.</p>';
+    }
+  } catch (e) {
+    if (stale() || e.login) return;
+    el.innerHTML = `<p class="warn">${esc(e.message || 'This page could not be shown.')} <button type="button" class="link" id="rretry">Try again</button></p>`;
+  }
+}
+function turn(m, page) {
+  const b = readerBook(m);
+  if (!b) return;
+  const n = Math.min(b.pages, Math.max(1, Math.round(page) || 1));
+  if (n === RD.page) return;
+  RD.page = n; RDPOS[b.id] = n; LS.set('mt_rd', RDPOS);
+  // Keep the keyboard on the button that turned the page.
+  const a = document.activeElement, where = a?.dataset?.rgo ? (a.closest('.rfoot') ? '.rfoot' : '.rbar') : null;
+  drawPane(m);
+  if (where) { const btn = $(`${where} [data-rgo="${a.dataset.rgo}"]`); if (btn && !btn.disabled) btn.focus({ preventScroll: true }); }
+  const r = $('.reader');
+  if (r && r.getBoundingClientRect().top < 0) r.scrollIntoView({ block: 'start' });
+}
+
 /* quiz */
 function quizHTML(Q) {
   if (Q.loading) return `<p class="note">${Q.source === 'ai' ? 'The local AI is writing your quiz… this can take a minute or two.' : 'Building your quiz…'}</p>`;
@@ -451,7 +611,7 @@ function quizHTML(Q) {
   const ans = Q.picks.filter((x) => x != null).length, right = Q.qs.filter((q, i) => Q.picks[i] === q.answer).length, wrong = ans - right;
   return `${noteHtml}<p class="score">${right} of ${ans} right${ans < Q.qs.length ? ` · ${Q.qs.length - ans} to go` : ''}</p><ol class="qz">${Q.qs.map((q, i) => {
     const pk = Q.picks[i];
-    return `<li><p class="qq">${i + 1}. ${esc(q.q)}</p><div class="opts">${q.options.map((o, j) => `<button type="button" data-qi="${i}" data-oj="${j}" class="${pk == null ? '' : j === q.answer ? 'right' : j === pk ? 'wrong' : ''}"${pk == null ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div>${pk != null ? `<p class="why">${pk === q.answer ? 'Correct.' : 'Not quite.'} ${esc(q.why)}${q.page ? ` (p. ${esc(q.page)})` : ''}</p>` : ''}</li>`;
+    return `<li><p class="qq">${i + 1}. ${esc(q.q)}</p><div class="opts">${q.options.map((o, j) => `<button type="button" data-qi="${i}" data-oj="${j}" class="${pk == null ? '' : j === q.answer ? 'right' : j === pk ? 'wrong' : ''}"${pk == null ? '' : ' disabled'}>${esc(o)}</button>`).join('')}</div>${pk != null ? `<div class="why"><p><b>${pk === q.answer ? 'Correct.' : `Not quite. The answer is: ${esc(q.options[q.answer])}`}</b>${q.page ? ` (p. ${esc(q.page)})` : ''}</p>${q.why ? md(q.why) : ''}</div>` : ''}</li>`;
   }).join('')}</ol>
   ${ans === Q.qs.length && wrong ? `<p style="margin-top:16px"><button type="button" class="primary" id="mk2cards">Turn my ${wrong} mistake${wrong === 1 ? '' : 's'} into flashcards</button></p>` : ''}`;
 }
@@ -490,7 +650,10 @@ function nextProblem() {
     const pool = seen.length ? seen : PRAC.TOPICS.slice(0, 1);
     k = pool[Math.floor(Math.random() * pool.length)][0];
   }
-  Object.assign(PS, { prob: PRAC.makeProblem(k), input: '', tries: 0, hints: 0, res: null, err: '', shown: false, carded: false });
+  newProblem(k);
+}
+function newProblem(k) {
+  Object.assign(PS, { prob: PRAC.makeProblem(k), input: '', tries: 0, hints: 0, res: null, err: '', shown: false, carded: false, wrong: '' });
 }
 // The first attempt at each problem counts towards the topic's score, and
 // only counts as right if no hints were used.
@@ -519,11 +682,11 @@ function panePractice(m, p) {
   const nx = PRAC.nextTopic(st);
   const result = PS.err ? `<p class="warn">${esc(PS.err)}</p>`
     : PS.res === true ? `<p class="good">Correct.${PS.hints && PS.tries === 1 ? ' Next time, try it before opening the hints.' : ' Well done.'}</p>`
-    : PS.res === false && !PS.shown ? '<p class="bad">Not quite. Look for the mistake and try again, take a hint, or show the worked solution.</p>' : '';
+    : PS.res === false ? `<p class="bad">Not quite: you answered <code>${esc(PS.wrong)}</code>. Here is the right way, step by step. Compare each step with your working to find where yours went differently, then try a similar one.</p>` : '';
   const allSteps = PS.shown || PS.res === true;
   const steps = allSteps ? P.steps : P.steps.slice(0, PS.hints);
   const sol = steps.length
-    ? `<div class="sol"><p class="small" style="margin:8px 0 4px">${allSteps ? 'Worked solution' : `Hint ${PS.hints} of ${P.steps.length}`}</p><ol>${steps.map((x) => `<li>${md(x)}</li>`).join('')}</ol>${allSteps ? `<p>Answer: $${P.ansTex}$</p>` : ''}</div>` : '';
+    ? `<div class="sol"><p class="small" style="margin:8px 0 4px">${PS.res === false ? 'The right way, step by step' : allSteps ? 'Worked solution' : `Hint ${PS.hints} of ${P.steps.length}`}</p><ol>${steps.map((x) => `<li>${md(x)}</li>`).join('')}</ol>${allSteps ? `<p>Answer: $${P.ansTex}$</p>` : ''}</div>` : '';
   const moreHints = !locked && PS.hints < P.steps.length;
   p.innerHTML = `<div class="panel"><div class="row"><h3 class="grow" style="margin:0">Maths practice</h3><span class="small">${PS.n ? `${PS.right || 0} of ${PS.n} right this session` : ''}</span></div>
   <p class="small">It starts from the basics and builds up to Mathematics 1A. The computer makes each problem and checks your answer exactly; no AI is used, so the answers and worked solutions are always right. <b>Next step</b> moves you up the ladder once you get 4 of your last 5 right in a topic.</p>
@@ -534,7 +697,7 @@ function panePractice(m, p) {
   <form id="pf" class="row"><label class="sr" for="pa">Your answer</label><input id="pa" class="grow" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${PH[P.kind]}" value="${esc(PS.input)}"${locked ? ' disabled' : ''}>
   ${locked ? '' : '<button class="primary">Check</button>'}</form>
   <div id="pprev" class="pprev" aria-live="polite"></div>${result}${sol}
-  <div class="row" style="margin-top:12px">${locked ? '<button type="button" class="primary" id="pnext">Next problem</button>'
+  <div class="row" style="margin-top:12px">${locked ? (PS.res === false ? '<button type="button" class="primary" id="psimilar">Try a similar one</button><button type="button" id="pnext">Next problem</button>' : '<button type="button" class="primary" id="pnext">Next problem</button>')
     : `${moreHints ? `<button type="button" id="phint">${PS.hints ? 'Next hint' : 'Hint'}</button>` : ''}${PS.tries || PS.hints ? '<button type="button" id="pshow">Show the full solution</button>' : ''}<button type="button" class="ghost" id="pskip">Skip</button>`}
   ${locked ? `<button type="button" id="pcard"${PS.carded ? ' disabled' : ''}>${PS.carded ? 'Saved as a flashcard' : 'Save as a flashcard'}</button>` : ''}</div></div>
   <details class="panel" style="margin-top:16px"><summary>How to type answers</summary><ul class="small">
@@ -546,7 +709,7 @@ function panePractice(m, p) {
   renderMath(p);
   drawPreview();
   if (!locked) $('#pa')?.focus({ preventScroll: true });
-  else $('#pnext')?.focus({ preventScroll: true });
+  else ($('#psimilar') || $('#pnext'))?.focus({ preventScroll: true });
 }
 function drawPreview() {
   const el = $('#pprev');
@@ -565,6 +728,8 @@ function checkPractice(m) {
   if (!PS.tries) record(m, r.ok && !PS.hints);
   PS.tries++;
   PS.res = r.ok;
+  // Wrong: show the right way at once, step by step, while the mistake is fresh.
+  if (!r.ok) { PS.shown = true; PS.wrong = PS.input.trim(); }
   drawPane(m);
 }
 
@@ -614,26 +779,47 @@ async function genCards(m, topic, source) {
 
 /* textbooks */
 function paneBooks(m, p) {
-  const bs = modBooks(m.id);
+  const bs = PLAN.moduleBooks(S, BOOKS, m.id);
+  const missing = BOOKS.filter((b) => !b.pdf).length;
   p.innerHTML = `<div class="two"><div class="panel"><h3>Textbooks for this module</h3>
-  ${bs.length ? `<ul class="books">${bs.map((b) => `<li><b>${esc(b.title)}</b><span>${esc(b.pages)} pages · added ${esc(b.added)}</span><button type="button" class="ghost" data-delbook="${esc(b.id)}">Remove</button></li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}
-  <label class="file" style="width:100%;justify-content:center"><input type="file" id="pdf" accept="application/pdf,.pdf"><span>Choose a PDF textbook</span></label>
+  ${bs.length ? `<ol class="books">${bs.map(bookItem).join('')}</ol>${bs.length > 1 ? '<p class="small">Your daily plan reads these books in this order.</p>' : ''}` : '<p class="muted">None yet.</p>'}
+  <label class="file" style="width:100%;justify-content:center;margin-top:8px"><input type="file" id="pdf" accept="application/pdf,.pdf"><span>Add a new PDF textbook</span></label>
   <div id="prog"></div>
-  <p class="small" style="margin-top:10px">The PDF needs selectable text (scanned pages can’t be read). Use copies you own or borrowed legally. Your browser reads the PDF and only its text is kept, ${ONLINE ? 'in your Supabase database' : 'in the app’s data folder on this computer'}.</p></div>
-  <div class="panel"><h3>Search your books</h3><form id="sf" class="row"><label class="sr" for="sq">Search terms</label><input id="sq" class="grow" placeholder="e.g. chain rule" style="flex:1 1 180px"><button>Search</button></form><div id="sres">${bs.length ? '' : '<p class="muted" style="margin-top:10px">Add a textbook to search it.</p>'}</div></div></div>`;
+  <p class="small" style="margin-top:10px">The PDF needs selectable text (scanned pages can’t be read). Use copies you own or borrowed legally. The PDF and its text are kept ${ONLINE ? 'in your Supabase project, where only your account can open them' : 'in the app’s data folder on this computer'}.</p></div>
+  <div class="stackcol">
+  ${missing ? `<div class="panel"><h3>Attach PDFs</h3><p class="small">${missing} of your books ${missing === 1 ? 'has' : 'have'} no PDF yet, so the Read tab shows only the text and the plan can’t go by chapter. Choose their PDFs (several at once is fine): each one is matched to your books, in any module, by its number of pages.</p>
+   <label class="file"><input type="file" id="attach" accept="application/pdf,.pdf" multiple><span>Choose PDFs</span></label><div id="aprog"></div></div>` : ''}
+  <div class="panel"><h3>Search your books</h3><form id="sf" class="row"><label class="sr" for="sq">Search terms</label><input id="sq" class="grow" placeholder="e.g. chain rule" style="flex:1 1 180px"><button>Search</button></form><div id="sres">${bs.length ? '' : '<p class="muted" style="margin-top:10px">Add a textbook to search it.</p>'}</div></div></div></div>`;
+}
+function bookItem(b, i) {
+  const ch = PLAN.pickedChapters(S, b), on = ch.filter((c) => c.on).length, id = esc(b.id);
+  return `<li><div class="bh"><b>${esc(b.title)}</b><span>${esc(b.pages)} pages · ${b.pdf ? 'PDF attached' : 'text only'}</span></div>
+  <div class="row bact"><button type="button" data-read="${id}">Read</button>${i ? `<button type="button" class="ghost" data-up="${id}" aria-label="Read ${esc(b.title)} earlier">Move up</button>` : ''}<button type="button" class="ghost" data-delbook="${id}">Remove</button></div>
+  ${ch.length ? `<details class="chap"><summary>Chapters in your plan: <span data-chapn="${id}">${on} of ${ch.length}</span></summary>
+   <p class="small">Untick the chapters that aren’t in your exam (your module guide lists what’s examinable). The daily plan skips them.</p>
+   <div class="row"><button type="button" class="ghost" data-chapall="${id}">Tick all</button><button type="button" class="ghost" data-chapnone="${id}">Untick all</button></div>
+   <ul class="chlist">${ch.map((c) => `<li><label><input type="checkbox" data-chap="${id}" value="${c.from}"${c.on ? ' checked' : ''}><span>${esc(c.t)}</span><small>p. ${c.from}–${c.to}</small></label><button type="button" class="link" data-readat="${id}:${c.from}" aria-label="Read ${esc(c.t)}">Read</button></li>`).join('')}</ul></details>`
+  : b.pdf ? '<p class="small">This PDF has no table of contents, so the plan reads all of it.</p>' : ''}</li>`;
+}
+function chapChanged(id) {
+  S.chap[id] = [...document.querySelectorAll(`[data-chap="${id}"]:checked`)].map((x) => Number(x.value));
+  const b = BOOKS.find((x) => x.id === id), n = $(`[data-chapn="${id}"]`);
+  if (b && n) n.textContent = `${S.chap[id].length} of ${PLAN.chaptersOf(b).length}`;
+  refreshPlan(true); saveState();
 }
 // The browser reads the PDF with pdf.js, then sends the text in batches
 // (an online server only accepts a few megabytes per request).
-let PDFJS = null;
 async function readPdf(file, onPage) {
-  if (!PDFJS) {
-    PDFJS = await import('/vendor/pdfjs/pdf.min.mjs');
-    PDFJS.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
-  }
-  const doc = await PDFJS.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, disableFontFace: true }).promise;
+  const lib = await loadPdfjs();
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // pdf.js takes over the buffer it is given, so it gets a copy.
+  const doc = await lib.getDocument({ data: bytes.slice(), isEvalSupported: false, disableFontFace: true }).promise;
   const pages = [];
+  let toc = [];
   try {
+    toc = await BOOKF.readToc(doc);
     for (let n = 1; n <= doc.numPages; n++) {
+      if (!onPage) break;
       const page = await doc.getPage(n);
       let s = '';
       for (const item of (await page.getTextContent()).items) s += (item.str || '') + (item.hasEOL ? '\n' : ' ');
@@ -641,10 +827,47 @@ async function readPdf(file, onPage) {
       page.cleanup();
       onPage(n, doc.numPages);
     }
+    return { pages, toc, bytes, count: doc.numPages };
   } finally {
     await doc.destroy();
   }
-  return pages;
+}
+const loadPdfLib = () => import('/vendor/pdf-lib/pdf-lib.esm.min.js');
+// The PDF bytes to upload: rearranged first if the reader would otherwise download most of the book.
+const lighten = async (bytes, set) => BOOKF.lighten(await loadPdfjs(), loadPdfLib, bytes, BOOKF.BLOCK, set);
+const pdfFail = (e) => new Error(/password/i.test(`${e?.name} ${e?.message}`) ? 'That PDF is password-protected, so it can’t be read.' : 'That file could not be opened as a PDF (it may be damaged).');
+// Upload a book's PDF in blocks, three at a time, retrying a block that fails.
+async function uploadPdf(b, bytes, toc, onProg) {
+  const { v, bs } = await api('POST', `/api/books/${b.id}/pdf`, { size: bytes.length });
+  const n = Math.ceil(bytes.length / bs);
+  let next = 0, done = 0, stop = null;
+  const put = async (i) => {
+    for (let t = 0; ; t++) {
+      let res;
+      try {
+        res = await fetch(`/api/books/${b.id}/pdf/${v}/${i}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes.subarray(i * bs, Math.min(bytes.length, (i + 1) * bs)) });
+      } catch {
+        if (t < 3) { await sleep(1500 * (t + 1)); continue; }
+        throw new Error(noServer());
+      }
+      if (res.ok) break;
+      const d = await res.json().catch(() => ({}));
+      const e = signedOut(res, d) || new Error(d.error || `Server error ${res.status}`);
+      if (e.login || t >= 3 || res.status < 500) throw e;
+      await sleep(1500 * (t + 1));
+    }
+    onProg(++done / n);
+  };
+  await Promise.all([0, 1, 2].map(async () => {
+    while (next < n && !stop) {
+      try { await put(next++); } catch (e) { stop = e; }
+    }
+  }));
+  if (stop) throw stop;
+  const { book } = await api('POST', `/api/books/${b.id}/pdf/${v}/finish`, { size: bytes.length, toc });
+  Object.assign(b, book);
+  if (!book.toc) delete b.toc;
+  return b;
 }
 async function addBook(m, file) {
   const prog = $('#prog');
@@ -652,12 +875,13 @@ async function addBook(m, file) {
   let book = null, last = 0;
   set('Opening the PDF…', 0);
   try {
-    let pages;
+    let pdf;
     try {
-      pages = await readPdf(file, (n, total) => { if (n === total || Date.now() - last > 200) { last = Date.now(); set(`Reading page ${n} of ${total}…`, (n / total) * 0.5); } });
+      pdf = await readPdf(file, (n, total) => { if (n === total || Date.now() - last > 200) { last = Date.now(); set(`Reading page ${n} of ${total}…`, (n / total) * 0.4); } });
     } catch (e) {
-      throw new Error(/password/i.test(`${e?.name} ${e?.message}`) ? 'That PDF is password-protected, so it can’t be read.' : 'That file could not be opened as a PDF (it may be damaged).');
+      throw pdfFail(e);
     }
+    const { pages, toc, bytes } = pdf;
     if (pages.reduce((a, p) => a + p.length, 0) < 500) throw new Error('This PDF has no readable text. It is probably scanned images, so it can’t be searched.');
     ({ book } = await api('POST', '/api/books', { moduleId: m.id, title: file.name, pages: pages.length }));
     for (let from = 1; from <= pages.length; ) {
@@ -670,17 +894,59 @@ async function addBook(m, file) {
       }
       await api('POST', `/api/books/${book.id}/pages`, { from, pages: batch });
       from += batch.length;
-      set(`Saving page ${from - 1} of ${pages.length}…`, 0.5 + (0.45 * (from - 1)) / pages.length);
+      set(`Saving page ${from - 1} of ${pages.length}…`, 0.4 + (0.3 * (from - 1)) / pages.length);
     }
-    set('Getting it ready to search…', 0.97);
+    set('Getting it ready to search…', 0.7);
     const done = (await api('POST', `/api/books/${book.id}/finish`)).book;
     book = null;
-    BOOKS.push(done); toast(`Added “${done.title}” (${done.pages} pages)`); route();
+    BOOKS.push(done);
+    let note = '';
+    try {
+      const up = await lighten(bytes, (t) => set(t, 0.7));
+      await uploadPdf(done, up, toc, (f) => set(`Saving the PDF so you can read it on any device… ${Math.round(f * 100)}%`, 0.7 + f * 0.3));
+    } catch (e) {
+      if (e.login) return;
+      note = ` The PDF itself wasn’t saved (${e.message}), so the Read tab shows its text; attach it again under “Attach PDFs”.`;
+    }
+    refreshPlan(true); saveState();
+    toast(`Added “${done.title}” (${done.pages} pages)`); route();
+    if (note) { const pr = $('#prog'); if (pr) pr.innerHTML = `<p class="warn" style="margin-top:10px">${esc(note.trim())}</p>`; }
   } catch (e) {
     if (book) api('DELETE', '/api/books/' + book.id).catch(() => {});
     if (e.login) return;
     if (prog.isConnected) prog.innerHTML = `<p class="warn" style="margin-top:10px">${esc(e.message)}</p>`;
   }
+}
+// Attach PDFs to books that were added without one: each file goes to every
+// book (in any module) with the same number of pages.
+async function attachPdfs(m, files) {
+  const out = () => $('#aprog');
+  const set = (t, f) => { const o = out(); if (o) o.innerHTML = `<div class="prog"><i style="width:${Math.round(f * 100)}%"></i></div><p class="small">${esc(t)}</p>`; };
+  const notes = [];
+  for (const [k, file] of files.entries()) {
+    const tag = files.length > 1 ? `${k + 1} of ${files.length}: ` : '';
+    try {
+      set(`${tag}opening ${file.name}…`, 0);
+      let pdf;
+      try { pdf = await readPdf(file, null); } catch (e) { throw pdfFail(e); }
+      const targets = BOOKS.filter((b) => b.pages === pdf.count);
+      if (!targets.length) { notes.push(`${file.name}: none of your books has ${pdf.count} pages. If it’s a new book, add it with “Add a new PDF textbook”.`); continue; }
+      const up = await lighten(pdf.bytes, (t) => set(`${tag}${t}`, 0));
+      for (const b of targets) {
+        await uploadPdf(b, up, pdf.toc, (f) => set(`${tag}uploading ${file.name} for ${modName(b.moduleId)}… ${Math.round(f * 100)}%`, f));
+        const n = PLAN.chaptersOf(b).length;
+        notes.push(`${b.title} (${modName(b.moduleId)}): attached${n ? `, with ${n} chapters` : ', but it has no table of contents, so the plan reads all of it'}.`);
+      }
+    } catch (e) {
+      if (e.login) return;
+      notes.push(`${file.name}: not attached. ${e.message}`);
+    }
+  }
+  refreshPlan(true); saveState();
+  paneRefresh(m, 'books');
+  const o = out() || $('#prog');
+  if (o) o.innerHTML = `<ul class="small notes">${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`;
+  toast('Finished attaching PDFs');
 }
 async function runSearch(m, q) {
   const out = $('#sres');
@@ -691,7 +957,7 @@ async function runSearch(m, q) {
     if (!hits.length) { out.innerHTML = '<p class="muted" style="margin-top:10px">No matches.</p>'; return; }
     const terms = [...new Set((q.toLowerCase().match(/[a-z0-9]+/g) || []).filter((w) => w.length > 1))];
     const re = terms.length ? new RegExp('\\b(' + terms.join('|') + ')', 'gi') : null;
-    out.innerHTML = `<ul class="hits">${hits.map((h) => `<li><b>${esc(h.title)} · p. ${esc(h.page)}</b>${re ? esc(h.text).replace(re, '<mark>$1</mark>') : esc(h.text)}</li>`).join('')}</ul>`;
+    out.innerHTML = `<ul class="hits">${hits.map((h) => `<li><b>${esc(h.title)} · p. ${esc(h.page)}${h.bookId ? ` <button type="button" class="link" data-readat="${esc(h.bookId)}:${esc(h.page)}">Read this page</button>` : ''}</b>${re ? esc(h.text).replace(re, '<mark>$1</mark>') : esc(h.text)}</li>`).join('')}</ul>`;
   } catch (e) { out.innerHTML = `<p class="warn" style="margin-top:10px">${esc(e.message)}</p>`; }
 }
 
@@ -711,7 +977,39 @@ document.addEventListener('click', (e) => {
   if (t.id === 'tbtn') return toggleTimer();
   if (t.id === 'aicheck') return checkAi();
   if (t.id === 'signout') return signOut();
+  if (t.dataset.club) return setClub(t.dataset.club);
   if (t.dataset.go) { tab = t.dataset.go; return; }
+  // reader and textbooks
+  if (t.dataset.read && m) return openReader(m, t.dataset.read);
+  if (t.dataset.readat && m) { const [id, pg] = t.dataset.readat.split(':'); return openReader(m, id, Number(pg)); }
+  if (t.dataset.rgo && m && RD) return turn(m, RD.page + Number(t.dataset.rgo));
+  if (t.id === 'rretry' && m) return drawPane(m);
+  if (t.id === 'rdone' && m) {
+    const k = S.plan?.date === today() && S.plan.tasks.find((x) => x.key === RD?.task);
+    if (k) { setDone(k.key, true); toast(`Well done. Your bookmark is now at p. ${k.to + 1}.`); }
+    return drawPane(m);
+  }
+  if (t.id === 'rask' && m) {
+    const b = readerBook(m);
+    if (!b) return;
+    ASK_AT[m.id] = { bookId: b.id, page: RD.page };
+    tab = 'tutor'; drawPane(m);
+    const q = $('#q');
+    if (q) { q.value = `Explain page ${RD.page} of “${b.title}” step by step, in simple words.`; q.focus(); }
+    return;
+  }
+  if (t.dataset.up && m) {
+    const ids = PLAN.moduleBooks(S, BOOKS, m.id).map((b) => b.id), i = ids.indexOf(t.dataset.up);
+    if (i > 0) [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+    S.order[m.id] = ids; refreshPlan(true); saveState();
+    return drawPane(m);
+  }
+  if (t.dataset.chapall || t.dataset.chapnone) {
+    const id = t.dataset.chapall || t.dataset.chapnone;
+    document.querySelectorAll(`[data-chap="${id}"]`).forEach((x) => { x.checked = !!t.dataset.chapall; });
+    return chapChanged(id);
+  }
+  if (t.id === 'psimilar' && m && PS.prob) { newProblem(PS.prob.topic); return drawPane(m); }
   if (t.matches('.brand,.back')) tab = 'tutor';
   if (t.dataset.tick) { const k = S.plan.tasks[+t.dataset.tick]; if (k) setDone(k.key, !k.done); return route(); }
   if (t.dataset.start) { const k = S.plan.tasks[+t.dataset.start]; if (k) startTask(k); return; }
@@ -762,7 +1060,18 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (t.dataset.delcard && m) { if (!arm(t)) return; const id = t.dataset.delcard; CARDS = CARDS.filter((c) => c.id !== id); api('DELETE', '/api/cards/' + id).catch((er) => toast(er.message)); return drawPane(m); }
-  if (t.dataset.delbook && m) { if (!arm(t)) return; const id = t.dataset.delbook; BOOKS = BOOKS.filter((b) => b.id !== id); api('DELETE', '/api/books/' + id).catch((er) => toast(er.message)); return route(); }
+  if (t.dataset.delbook && m) {
+    if (!arm(t)) return;
+    const id = t.dataset.delbook;
+    BOOKS = BOOKS.filter((b) => b.id !== id);
+    delete S.chap[id]; delete RDPOS[id]; LS.set('mt_rd', RDPOS);
+    for (const k of Object.keys(S.order)) S.order[k] = S.order[k].filter((x) => x !== id);
+    if (RD?.bookId === id) RD = null;
+    if (PDFDOC?.key.startsWith(id + ':')) closePdfs();
+    refreshPlan(true); saveState();
+    api('DELETE', '/api/books/' + id).catch((er) => toast(er.message));
+    return route();
+  }
   if (t.dataset.delmod) {
     if (!arm(t)) return;
     const id = t.dataset.delmod;
@@ -813,6 +1122,12 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   const t = e.target, m = cur();
   if (t.id === 'pdf' && m && t.files[0]) return addBook(m, t.files[0]);
+  if (t.id === 'attach' && m && t.files.length) return attachPdfs(m, [...t.files]);
+  if (t.dataset.chap) return chapChanged(t.dataset.chap);
+  if (t.id === 'rpage' && m) return turn(m, Number(t.value));
+  if (t.id === 'rtoc' && m && t.value) return turn(m, Number(t.value));
+  if (t.id === 'rbook' && m) return openReader(m, t.value);
+  if (t.id === 'rtext' && m && RD) { RD.text = t.checked; LS.set('mt_rdtext', t.checked); return drawPane(m); }
   if (t.id === 'img') { $('#imgname').textContent = t.files[0] ? t.files[0].name : 'Attach a photo of a problem'; return; }
   if (t.dataset.week || t.id === 'pace' || t.dataset.readpage || t.dataset.readbook) {
     const n = Math.round(Number(t.value));
@@ -841,7 +1156,14 @@ document.addEventListener('toggle', (e) => {
   else if (e.target.classList?.contains('ladder')) PS.ladder = e.target.open;
 }, true);
 document.addEventListener('input', (e) => { if (e.target.id === 'pa') { PS.input = e.target.value; drawPreview(); } });
-document.addEventListener('keydown', (e) => { if (e.target.id === 'q' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#askf').requestSubmit(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.target.id === 'q' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#askf').requestSubmit(); return; }
+  // Left and right arrows turn the page in the reader.
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && tab === 'read' && RD && !e.altKey && !e.ctrlKey && !e.metaKey && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.target.tagName)) {
+    const m = cur();
+    if (m && $('#rview')) { e.preventDefault(); turn(m, RD.page + (e.key === 'ArrowLeft' ? -1 : 1)); }
+  }
+});
 
 boot();
 }

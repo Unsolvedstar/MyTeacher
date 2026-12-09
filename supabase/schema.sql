@@ -36,6 +36,10 @@ create table if not exists public.books (
   primary key (user_id, id)
 );
 
+-- Added for chapters and the reader: run this file again on an older project.
+alter table public.books add column if not exists toc jsonb; -- the PDF's table of contents: [{t, p, d}]
+alter table public.books add column if not exists pdf jsonb; -- {size, bs, v}: the PDF, kept in Storage in blocks
+
 create table if not exists public.book_pages (
   user_id uuid not null default auth.uid(),
   book_id text not null,
@@ -92,3 +96,15 @@ $$;
 
 revoke all on function public.search_pages(text, text, integer) from public, anon;
 grant execute on function public.search_pages(text, text, integer) to authenticated;
+
+-- The textbook PDFs, for reading them in the app: a private bucket where each
+-- user's files sit under a folder named after their user id, and only that
+-- user can read or write them. Each file is a block of at most 512 KB.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('books', 'books', false, 1048576)
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
+
+drop policy if exists "own book files" on storage.objects;
+create policy "own book files" on storage.objects for all to authenticated
+  using (bucket_id = 'books' and (storage.foldername(name))[1] = (select auth.uid())::text)
+  with check (bucket_id = 'books' and (storage.foldername(name))[1] = (select auth.uid())::text);

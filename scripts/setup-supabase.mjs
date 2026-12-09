@@ -5,7 +5,8 @@
 // It asks for a Supabase access token (make one at
 // https://supabase.com/dashboard/account/tokens; typing is hidden), then:
 //  1. creates a free project called "my-teacher" in London (or reuses it),
-//  2. runs supabase/schema.sql and checks the tables, privacy rules and search,
+//  2. runs supabase/schema.sql and checks the tables, privacy rules, search
+//     and the private bucket for textbook PDFs (this also updates an older project),
 //  3. turns off new sign-ups, so only accounts made here can sign in,
 //  4. writes SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY into .env,
 //  5. makes your sign-in account (asks for email and password),
@@ -194,8 +195,15 @@ async function main() {
   }
   const fn = await api('POST', `/v1/projects/${ref}/database/query`, { query: `select count(*)::int as n from pg_proc where proname = 'search_pages'` });
   if (fn[0]?.n !== 1) throw new Error('The search_pages function is missing after running the schema.');
+  const pdfs = await api('POST', `/v1/projects/${ref}/database/query`, {
+    query: `select (select count(*)::int from storage.buckets where id = 'books' and not public) as bucket,
+                   (select count(*)::int from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'own book files') as policy,
+                   (select count(*)::int from information_schema.columns where table_schema = 'public' and table_name = 'books' and column_name in ('toc', 'pdf')) as cols`,
+  });
+  if (pdfs[0]?.bucket !== 1 || pdfs[0]?.policy !== 1 || pdfs[0]?.cols !== 2) throw new Error('The private "books" bucket for textbook PDFs is missing after running the schema.');
   console.log(`   ${want.join(', ')}: present, each readable only by its owner`);
   console.log('   textbook search: present');
+  console.log('   textbook PDFs: a private bucket, each file readable only by its owner');
 
   step('3. Sign-ups');
   await api('PATCH', `/v1/projects/${ref}/config/auth`, { disable_signup: true });

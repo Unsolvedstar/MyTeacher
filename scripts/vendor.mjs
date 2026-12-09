@@ -17,6 +17,7 @@ const COPY = [
   ['mathjs/lib/browser/math.js', 'mathjs/math.js'],
   ['pdfjs-dist/build/pdf.min.mjs', 'pdfjs/pdf.min.mjs'],
   ['pdfjs-dist/build/pdf.worker.min.mjs', 'pdfjs/pdf.worker.min.mjs'],
+  ['pdf-lib/dist/pdf-lib.esm.min.js', 'pdf-lib/pdf-lib.esm.min.js'],
 ];
 
 await fs.rm(OUT, { recursive: true, force: true });

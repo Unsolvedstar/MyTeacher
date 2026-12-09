@@ -5,7 +5,7 @@
 // database rules are in supabase/schema.sql.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startFakeSupabase, seen, tables, USER, session, opts } from './fake-supabase.js';
+import { startFakeSupabase, seen, tables, files, USER, session, opts } from './fake-supabase.js';
 
 let fake, app, base;
 
@@ -168,8 +168,46 @@ test('online: a whole study session works against the database', async () => {
   assert.match(evs.find((e) => e.type === 'text').text, /Calc Notes, p\. 3/);
   assert.equal((await j('GET', '/api/chat/math1a')).chat.length, 2);
 
+  // The reader: the PDF goes to Storage in blocks, under the user's own folder.
+  const BS = 512 * 1024;
+  const pdf = Buffer.alloc(BS + 10, 7);
+  const { v } = await j('POST', `/api/books/${book.id}/pdf`, { size: pdf.length });
+  const putBlock = (i, ver = v, bytes = pdf) => fetch(`${base}/api/books/${book.id}/pdf/${ver}/${i}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', Cookie: cookie }, body: bytes.subarray(i * BS, (i + 1) * BS) });
+  assert.equal((await putBlock(0)).status, 200);
+  assert.equal((await call('POST', `/api/books/${book.id}/pdf/${v}/finish`, { body: { size: pdf.length }, cookie })).status, 409);
+  assert.equal((await putBlock(1)).status, 200);
+  const toc = [{ t: 'Chapter 1', p: 1, d: 0 }, { t: 'Chapter 2', p: 2, d: 0 }];
+  const withPdf = (await j('POST', `/api/books/${book.id}/pdf/${v}/finish`, { size: pdf.length, toc })).book;
+  assert.deepEqual(withPdf.pdf, { size: pdf.length, bs: BS, v });
+  assert.deepEqual([...files.keys()].sort(), [`${USER.id}/${book.id}/${v}/0`, `${USER.id}/${book.id}/${v}/1`]);
+  assert.deepEqual((await j('GET', '/api/bootstrap')).books[0].toc, toc);
+  const block = await call('GET', `/api/books/${book.id}/pdf/${v}/1`, { cookie });
+  assert.ok(Buffer.from(await block.arrayBuffer()).equals(pdf.subarray(BS)));
+  assert.equal((await call('GET', `/api/books/${book.id}/pdf/${v}/7`, { cookie })).status, 404);
+  assert.equal((await call('GET', `/api/books/${book.id}/pdf/${v}/0`)).status, 401); // signed out
+  // A new upload replaces the old blocks.
+  const v2 = (await j('POST', `/api/books/${book.id}/pdf`, { size: 5 })).v;
+  assert.equal((await putBlock(0, v2, Buffer.from('%PDF!'))).status, 200);
+  await j('POST', `/api/books/${book.id}/pdf/${v2}/finish`, { size: 5, toc });
+  assert.deepEqual([...files.keys()], [`${USER.id}/${book.id}/${v2}/0`]);
+  assert.equal((await j('GET', `/api/books/${book.id}/text?from=3&to=3`)).pages[0].page, 3);
+
+  // Before the database update (no toc and pdf columns) the app still works,
+  // and attaching a PDF says what to do.
+  opts.oldBooks = true;
+  try {
+    assert.equal((await j('GET', '/api/bootstrap')).books.length, 1);
+    const v3 = (await j('POST', `/api/books/${book.id}/pdf`, { size: 5 })).v;
+    await putBlock(0, v3, Buffer.from('%PDF!'));
+    const res = await call('POST', `/api/books/${book.id}/pdf/${v3}/finish`, { body: { size: 5, toc }, cookie });
+    assert.match((await res.json()).error, /run supabase\/schema\.sql again/);
+  } finally {
+    opts.oldBooks = false;
+  }
+
   // Removing the module's data takes its book, pages, cards and chat.
   await j('DELETE', '/api/modules/math1a/data');
+  assert.equal(files.size, 0); // and the PDF
   assert.equal(tables.books.length, 0);
   assert.equal(tables.book_pages.length, 0);
   assert.equal(tables.chats.length, 0);

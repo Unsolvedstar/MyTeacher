@@ -2,14 +2,16 @@
 
 A study companion for my remaining BSc IT (Data Science) modules. It runs on my own computer, needs no API key, and costs nothing to use. It can also go online for free (Vercel and Supabase) so I can study from my phone; see [Putting it online](#putting-it-online). It gives me:
 
-- **A plan for today** on the home screen, sized to the minutes I have that day and weighted towards the module with the nearest test or exam.
-- **Maths practice from the basics up**: negative numbers, fractions and algebra first, then the calculus in Mathematics 1A. Each topic has a short lesson, hints one step at a time, and a worked solution. The computer makes the problems and checks the answers itself, so they are always right.
+- **A plan for today** on the home screen, sized to the minutes I have that day and weighted towards the module with the nearest test or exam. It goes chapter by chapter, and only through the chapters I tick as being in my exam.
+- **A reader** for my textbooks: the real PDF pages on my laptop or phone, opened at the pages the plan gives me. It downloads only the part of the book I'm reading.
+- **Maths practice from the basics up**: negative numbers, fractions and algebra first, then the calculus in Mathematics 1A. Each topic has a short lesson and hints one step at a time. A wrong answer shows the right way straight away, step by step, then offers a similar problem. The computer makes the problems and checks the answers itself, so they are always right.
 - **A route map of the degree.** Every remaining module is a station on its year's line, marked To do, Studying or Passed.
 - **A tutor for each module** that answers from my own textbook and cites the PDF page.
 - **Practice quizzes** built from textbook pages. Wrong answers become flashcards in one click.
 - **Flashcards** with spaced repetition: cards I know come back less often.
 - **Textbook search** across the PDFs I add to each module.
 - **A study timer and log** that shows minutes per day for the last 15 weeks.
+- **Orlando Pirates or Chelsea colours**: tap the skull-and-crossbones or the lion badge at the top left. The badges are my own drawings in the clubs' spirit, not the official crests.
 
 ## Start it
 
@@ -39,9 +41,10 @@ In the Quiz and Flashcards tabs I choose where questions come from: **my textboo
 ## Using it
 
 1. Check the module list. It came from an AI chat, not from my academic record, so after the advisor confirms my remaining modules, fix it under **Edit module list** on the home screen.
-2. Open a module, go to **Textbooks** and add the PDF of its prescribed book. The browser reads the PDF and sends only its text to the app. The PDF needs selectable text; scanned pages can't be read.
-3. Ask the **Tutor** questions. Page numbers like `p. 112` are PDF page numbers and can differ from the numbers printed on the page.
-4. Use **Practice quiz** and **Flashcards** to test myself, and the timer at the top to log study time.
+2. Open a module, go to **Textbooks** and add the PDF of its prescribed book. The browser reads the PDF, then sends its text (for the tutor, quizzes and search) and the PDF itself (for the reader). The PDF needs selectable text; scanned pages can't be read.
+3. Under the book, open **Chapters in your plan** and untick the chapters that aren't in my exam (the module guide lists what's examinable).
+4. Read in the **Read** tab, and ask the **Tutor** questions. Page numbers like `p. 112` are PDF page numbers, as in the Read tab, and can differ from the numbers printed on the page.
+5. Use **Practice quiz** and **Flashcards** to test myself, and the timer at the top to log study time.
 
 ### Today's plan
 
@@ -52,11 +55,24 @@ Open **Plan settings** under Today on the home screen and:
 - set how long a textbook page takes me (4 minutes to start; maths is often slower);
 - set which page I'm up to in each book.
 
-Each day the plan lists due flashcards, maths practice, the next pages to read and a quiz on those pages, for every module marked **Studying**. **Start** opens the right tab and starts the timer. Ticking a reading task moves my bookmark on. The plan also says how many pages a day I need to finish the book before the exam, with 3 days left for revision.
+Each day the plan lists due flashcards, maths practice, the next pages to read and a quiz on those pages, for every module marked **Studying**. **Start** opens the right tab and starts the timer: for reading, the Read tab opens at the first page, and **I've read** under the page ticks the task and moves my bookmark on. The plan also says how many pages a day I need to finish before the exam, with 3 days left for revision.
+
+Reading tasks follow the book's own table of contents: "Read 2.2 The Limit of a Function (OpenStax Calculus Volume 1, p. 124–135)". They end at the end of a section where one is close, and skip:
+
+- chapters I've unticked under **Chapters in your plan** (Textbooks tab);
+- front and back matter (contents, preface, appendices, answer key, index), until I tick it.
+
+When a module has more than one book, the plan reads them in the order shown in the Textbooks tab (**Move up** changes it) and moves on to the next book when one is done. For Mathematics 1A, put them in the order Prealgebra, Elementary Algebra, Calculus Volume 1, and untick the Prealgebra and Algebra chapters I already know: the maths practice ladder shows which those are.
+
+### Reading in the app
+
+The **Read** tab shows the book's real pages, with pictures and maths. **Ask the tutor about this page** (with the local AI) explains the page on screen. **Text only** shows the page's text instead, which uses much less mobile data. Pages already read are kept by the browser, so turning back costs nothing.
+
+A book needs its PDF for this. Books added before the reader existed show only their text until their PDF is attached: in any module's Textbooks tab, under **Attach PDFs**, choose the PDFs (all at once is fine, e.g. everything in the `textbooks` folder). Each is matched to my books by its number of pages, so one file can serve two modules, like Database Design. Books made from EPUB, notebooks or web pages (Operating Systems, Network Security's networking book, Project: Data Science) have no PDF and stay text only.
 
 ### Maths practice
 
-It's in the **Maths practice** tab of Mathematics 1A. **Next step** starts at negative numbers and BODMAS and moves up one topic at a time once I get 4 of my last 5 right. A right answer only counts if I got it without hints. **Choose a topic** jumps to any topic, and **Mixed review** revises topics I've already done. These follow a typical first-year calculus course, so check my module guide for what's examinable.
+It's in the **Maths practice** tab of Mathematics 1A. **Next step** starts at negative numbers and BODMAS and moves up one topic at a time once I get 4 of my last 5 right. A right answer only counts if I got it without hints. A wrong answer shows the worked solution at once, step by step, next to what I typed; **Try a similar one** then gives a fresh problem of the same kind. **Choose a topic** jumps to any topic, and **Mixed review** revises topics I've already done. These follow a typical first-year calculus course, so check my module guide for what's examinable.
 
 ## Textbooks already added
 
@@ -90,6 +106,7 @@ The app can run on [Vercel](https://vercel.com) with its data in [Supabase](http
 - I sign in with my email address and password. Only accounts I create can sign in.
 - There is no AI, because Vercel can't run Ollama: the tutor, quizzes and flashcards work in textbook mode. On my laptop, with the same Supabase settings in `.env`, I get the local AI and the same data.
 - A free Supabase project pauses after a week without use. The app then says so; open supabase.com, choose the project and press **Restore**. Nothing is lost.
+- The textbook PDFs are kept in a private Supabase Storage bucket, in blocks of 512 KB. The free plan includes 1 GB of files; all the books in the `textbooks` folder come to about 240 MB.
 
 ### 1. Set up Supabase and copy my data up (once)
 
@@ -125,6 +142,13 @@ To copy the `data` folder up again later (books already online are skipped), run
 
 </details>
 
+### Updating the database (chapters and the reader)
+
+A project made before chapters and the reader needs a small, safe update: two new columns on the `books` table, and a private bucket for the PDFs with a rule that only my account can open my files. Until then the app works as before, but attaching a PDF says the database needs updating. Either:
+
+- open the project in [supabase.com](https://supabase.com/dashboard), go to **SQL Editor > New query**, paste in all of [`supabase/schema.sql`](supabase/schema.sql) and press **Run** (it only adds what's missing); or
+- make an access token as in step 2 above, run `npm run setup-supabase -- --skip-account --skip-data`, and revoke the token afterwards.
+
 ### 2. Using the online data on my laptop
 
 With `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in `.env`, `start.bat` also uses the online data and asks me to sign in, so the laptop and the website always show the same progress, and on the laptop the tutor still has the local AI. To go back to the `data` folder, delete the two lines. The folder still holds what it had before the copy, without anything I did online since.
@@ -144,15 +168,15 @@ The online version above works anywhere. Without it: by default the app only acc
 
 ## Where things are stored
 
-Without Supabase settings, everything stays in the `data` folder next to the app: progress, flashcards, chats and the text taken from each textbook (the PDFs themselves are not kept). Back up that folder to keep my progress. Nothing leaves this computer.
+Without Supabase settings, everything stays in the `data` folder next to the app: progress, flashcards, chats, the text taken from each textbook, and each textbook's PDF (in `data/files`, in blocks). Back up that folder to keep my progress. Nothing leaves this computer.
 
-With Supabase settings, the same things live in my Supabase project instead, readable only after signing in to my account. The sign-in is kept in a cookie the page's scripts can't read, and the Supabase keys stay on the server.
+With Supabase settings, the same things live in my Supabase project instead, readable only after signing in to my account; the PDFs are in a private Storage bucket. The sign-in is kept in a cookie the page's scripts can't read, and the Supabase keys stay on the server: the browser fetches PDF blocks through the app, never from Supabase directly.
 
 ## For developers
 
-- `public/plan.js` builds the daily plan. `public/practice.js` makes maths problems with lessons and worked solutions, and checks answers with math.js; `npm test` generates 300 problems per topic and checks every answer numerically.
+- `public/plan.js` builds the daily plan, including the chapters of each book (from the PDF's table of contents, with front and back matter left out) and the reading order. `public/books.js` reads a PDF's table of contents and opens a PDF kept in blocks with pdf.js's range transport, so only the blocks a page needs are downloaded. `public/practice.js` makes maths problems with lessons and worked solutions, and checks answers with math.js; `npm test` generates 300 problems per topic and checks every answer numerically.
 - `server.js` starts the app locally and is the entry point on Vercel. `lib/app.js` holds the HTTP API. `lib/ai.js` talks to Ollama. `lib/offline.js` builds textbook-mode quizzes, cards and answers. `lib/search.js` is BM25 page search, `lib/pdf.js` extracts text with pdf.js (for the import script), and `lib/store.js` is the JSON file store.
-- `lib/supabase.js` is the Supabase store with the same methods as the file store. It calls Supabase's REST API with plain `fetch`, as the signed-in user, so row level security applies; textbook search is the `search_pages` Postgres function. `lib/auth.js` handles sign-in with HttpOnly cookies and refreshes tokens. The tables and security rules are in `supabase/schema.sql`.
+- `lib/supabase.js` is the Supabase store with the same methods as the file store. It calls Supabase's REST and Storage APIs with plain `fetch`, as the signed-in user, so row level security applies; textbook search is the `search_pages` Postgres function, and PDFs are blocks under `books/<user id>/<book id>/<version>/` in Storage. `lib/auth.js` handles sign-in with HttpOnly cookies and refreshes tokens. The tables and security rules are in `supabase/schema.sql`.
 - `scripts/vendor.mjs` copies KaTeX, math.js and pdf.js into `public/vendor` after `npm install`, because Vercel only serves the `public` folder. `scripts/setup-supabase.mjs` sets up the Supabase project through the Management API (project, schema, sign-up setting, keys, account), and `scripts/push-to-supabase.mjs` copies the `data` folder into Supabase.
 - `public/` is the browser interface: plain HTML, CSS and JavaScript, with maths rendered by KaTeX.
 - `npm test` runs end-to-end tests against a fake Ollama and with no AI at all, and runs the online version against a fake Supabase (`test/fake-supabase.js`).

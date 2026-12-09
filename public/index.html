@@ -10,9 +10,14 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/style.css">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('mt_theme')==='chelsea'?'chelsea':'pirates'}catch(e){document.documentElement.dataset.theme='pirates'}</script>
 </head>
 <body>
 <header class="bar">
+ <div class="clubs" role="group" aria-label="Team colours">
+  <button type="button" class="club" data-club="pirates" title="Orlando Pirates colours" aria-label="Orlando Pirates colours"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#0b0b0c" stroke="#fff" stroke-width="3"/><path d="M18 40 46 54M46 40 18 54" stroke="#fff" stroke-width="5" stroke-linecap="round"/><g fill="#fff"><circle cx="16.5" cy="39.2" r="3.6"/><circle cx="47.5" cy="54.8" r="3.6"/><circle cx="47.5" cy="39.2" r="3.6"/><circle cx="16.5" cy="54.8" r="3.6"/><circle cx="32" cy="25" r="12.5"/><rect x="25" y="30" width="14" height="11" rx="3"/></g><g fill="#0b0b0c"><circle cx="27.3" cy="25" r="3.6"/><circle cx="36.7" cy="25" r="3.6"/><path d="M32 29.5l-2.2 3.8h4.4z"/></g><path d="M29 36.5v4.5M32 36.5v4.5M35 36.5v4.5" stroke="#0b0b0c" stroke-width="1.4"/></svg></button>
+  <button type="button" class="club" data-club="chelsea" title="Chelsea colours" aria-label="Chelsea colours"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#034694" stroke="#fff" stroke-width="3"/><polygon points="32.0,9.0 36.5,16.1 44.0,12.2 44.4,20.6 52.8,21.0 48.9,28.5 56.0,33.0 48.9,37.5 52.8,45.0 44.4,45.4 44.0,53.8 36.5,49.9 32.0,57.0 27.5,49.9 20.0,53.8 19.6,45.4 11.2,45.0 15.1,37.5 8.0,33.0 15.1,28.5 11.2,21.0 19.6,20.6 20.0,12.2 27.5,16.1" fill="#dba111"/><g fill="#f2c14e"><circle cx="22.5" cy="22.5" r="4.5"/><circle cx="41.5" cy="22.5" r="4.5"/><circle cx="32" cy="34" r="12.5"/></g><g fill="#021a42"><circle cx="27.5" cy="31" r="1.8"/><circle cx="36.5" cy="31" r="1.8"/><path d="M29 36h6l-3 3.5z"/></g><path d="M32 39.5v2M32 41.5c-1.5 2-4 2-5.5.5M32 41.5c1.5 2 4 2 5.5.5" fill="none" stroke="#021a42" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+ </div>
  <a class="brand" href="#">My Teacher</a>
  <span id="sync">Loading…</span>
  <div class="timer"><span id="ttoday"></span><span id="tclock" aria-live="off"></span><button id="tbtn" type="button">Start study session</button></div>

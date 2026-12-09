@@ -186,6 +186,60 @@ test('adds a textbook in batches of pages and searches it', async () => {
   assert.equal((await req('GET', '/vendor/pdfjs/pdf.min.mjs')).status, 200);
 });
 
+test('the reader: a PDF is kept in blocks with its table of contents, and pages can be read as text', async () => {
+  const BS = 512 * 1024;
+  const pdf = Buffer.alloc(BS * 2 + 1000);
+  for (let i = 0; i < pdf.length; i++) pdf[i] = (i * 7) % 251;
+  const { v, bs } = await (await req('POST', `/api/books/${bookId}/pdf`, { size: pdf.length })).json();
+  assert.equal(bs, BS);
+  assert.equal((await req('POST', `/api/books/${bookId}/pdf`, { size: 0 })).status, 400);
+  const put = (i, ver = v, bytes = pdf) => req('PUT', `/api/books/${bookId}/pdf/${ver}/${i}`, bytes.subarray(i * BS, (i + 1) * BS), { 'Content-Type': 'application/octet-stream' });
+  for (const i of [0, 1]) assert.equal((await put(i)).status, 200);
+  // Not every block has arrived yet.
+  const toc = [{ t: 'Chapter 1 Functions', p: 1, d: 0 }, { t: 'Chapter 3 Derivatives', p: 3, d: 0 }, { t: 'Beyond the end', p: 99, d: 0 }, { t: '', p: 2, d: 0 }];
+  assert.equal((await req('POST', `/api/books/${bookId}/pdf/${v}/finish`, { size: pdf.length, toc })).status, 409);
+  assert.equal((await put(2)).status, 200);
+  assert.equal((await put(9999)).status, 400);
+  const { book } = await (await req('POST', `/api/books/${bookId}/pdf/${v}/finish`, { size: pdf.length, toc })).json();
+  assert.deepEqual(book.pdf, { size: pdf.length, bs: BS, v });
+  assert.deepEqual(book.toc.map((x) => x.p), [1, 3]); // entries past the last page or without a title are dropped
+  const res = await req('GET', `/api/books/${bookId}/pdf/${v}/1`);
+  assert.match(res.headers.get('cache-control'), /immutable/);
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(pdf.subarray(BS, 2 * BS)));
+  assert.deepEqual((await (await req('GET', '/api/bootstrap')).json()).books[0].toc, book.toc);
+
+  // Attaching again replaces the earlier upload.
+  const small = Buffer.from('%PDF-1.4 small');
+  const v2 = (await (await req('POST', `/api/books/${bookId}/pdf`, { size: small.length })).json()).v;
+  assert.equal((await put(0, v2, small)).status, 200);
+  assert.equal((await req('POST', `/api/books/${bookId}/pdf/${v2}/finish`, { size: small.length, toc })).status, 200);
+  assert.equal((await req('GET', `/api/books/${bookId}/pdf/${v}/0`)).status, 404);
+  assert.equal((await (await req('GET', `/api/books/${bookId}/pdf/${v2}/0`)).text()), '%PDF-1.4 small');
+
+  // Text of a few pages, for books without a PDF.
+  const { pages } = await (await req('GET', `/api/books/${bookId}/text?from=2&to=3`)).json();
+  assert.deepEqual(pages.map((p) => p.page), [2, 3]);
+  assert.match(pages[1].text, /chain rule/);
+  assert.equal((await req('GET', '/api/books/zzzzzz/text')).status, 404);
+
+  // Chapters in the plan and the reading order are kept in the state, checked.
+  const st = (await (await req('GET', '/api/bootstrap')).json()).state;
+  st.chap = { [bookId]: [1, 3, 3, 'x', -2], '../x': [1] };
+  st.order = { math1a: [bookId, 'bad id!'], nope: [bookId] };
+  assert.equal((await req('PUT', '/api/state', st)).status, 200);
+  const st2 = (await (await req('GET', '/api/bootstrap')).json()).state;
+  assert.deepEqual(st2.chap, { [bookId]: [1, 3] });
+  assert.deepEqual(st2.order, { math1a: [bookId] });
+});
+
+test('tutor: asked from the reader, the page on screen goes to the AI first', async () => {
+  calls.length = 0;
+  await lines(await req('POST', '/api/tutor', { moduleId: 'math1a', question: 'Explain this page', at: { bookId, page: 4 } }));
+  const sent = JSON.stringify(calls.find((c) => c.body.stream).body.messages.at(-1).content);
+  assert.match(sent, /Calculus Notes, p\. 4\]\\nChapter 4 Integrals/);
+  await req('DELETE', '/api/chat/math1a');
+});
+
 test('tutor streams a local AI answer grounded in the textbook and saves the chat', async () => {
   calls.length = 0;
   const evs = await lines(await req('POST', '/api/tutor', { moduleId: 'math1a', question: 'Explain the chain rule' }));
@@ -274,6 +328,7 @@ test('writes and stores flashcards, then removes module data', async () => {
   assert.equal(d.cards.length, 0);
   assert.equal(d.books.length, 0);
   await assert.rejects(fs.access(path.join(dataDir, 'books', `${bookId}.json`)));
+  await assert.rejects(fs.access(path.join(dataDir, 'files', bookId))); // the PDF blocks too
 });
 
 test('rejects bad input', async () => {
