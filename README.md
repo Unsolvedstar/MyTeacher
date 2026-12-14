@@ -12,6 +12,7 @@ A study companion for my remaining BSc IT (Data Science) modules. It runs on my 
 - **Textbook search** across the PDFs I add to each module.
 - **A study timer and log** that shows minutes per day for the last 15 weeks.
 - **Orlando Pirates or Chelsea colours**: tap the skull-and-crossbones or the lion badge at the top left. The badges are my own drawings in the clubs' spirit, not the official crests.
+- **An app on my phone or laptop**: it installs from the browser and opens in its own window. See [Installing it as an app](#installing-it-as-an-app).
 
 ## Start it
 
@@ -166,6 +167,16 @@ Open the `vercel.app` address and sign in. To add a textbook online, use the mod
 
 The online version above works anywhere. Without it: by default the app only accepts connections from this computer. To open it on my phone on the same Wi-Fi, add `HOST=0.0.0.0` to `.env`, restart, and open `http://<this computer's IP address>:3000` on the phone (find the IP with `ipconfig`). Anyone on that Wi-Fi could then open it too, so only do this on a home network.
 
+## Installing it as an app
+
+My Teacher can be installed (it is a progressive web app), so it gets an icon on the home screen, taskbar or Start menu and opens in its own window without the browser's address bar.
+
+- **Android or Windows (Chrome or Edge):** open the online version and tap **Install My Teacher as an app** at the bottom of the page, or use the install icon in the address bar or **Install app** in the browser menu.
+- **iPhone (Safari):** open the online version, tap **Share**, then **Add to Home Screen**.
+- **The local version** at http://localhost:3000 installs the same way on this computer, but `start.bat` still has to be running when I open it.
+
+With no connection the app still opens, but it says it's offline and shows a **Try again** button. My modules, cards and books live on the server, so they load once the connection is back (the online version retries by itself). Until they have loaded there is nothing to change, so an empty screen can never be saved over my real data. If the connection drops in the middle of studying, a change that can't be saved shows a message, as before.
+
 ## Where things are stored
 
 Without Supabase settings, everything stays in the `data` folder next to the app: progress, flashcards, chats, the text taken from each textbook, and each textbook's PDF (in `data/files`, in blocks). Back up that folder to keep my progress. Nothing leaves this computer.
@@ -179,6 +190,7 @@ With Supabase settings, the same things live in my Supabase project instead, rea
 - `lib/supabase.js` is the Supabase store with the same methods as the file store. It calls Supabase's REST and Storage APIs with plain `fetch`, as the signed-in user, so row level security applies; textbook search is the `search_pages` Postgres function, and PDFs are blocks under `books/<user id>/<book id>/<version>/` in Storage. `lib/auth.js` handles sign-in with HttpOnly cookies and refreshes tokens. The tables and security rules are in `supabase/schema.sql`.
 - `scripts/vendor.mjs` copies KaTeX, math.js and pdf.js into `public/vendor` after `npm install`, because Vercel only serves the `public` folder. `scripts/setup-supabase.mjs` sets up the Supabase project through the Management API (project, schema, sign-up setting, keys, account), and `scripts/push-to-supabase.mjs` copies the `data` folder into Supabase.
 - `public/` is the browser interface: plain HTML, CSS and JavaScript, with maths rendered by KaTeX.
+- `public/sw.js` is the service worker that makes it installable. It fetches the page, scripts and libraries from the server first and falls back to its kept copy only when the server can't be reached, so a deploy shows up straight away. It never touches `/api`. Raise `VERSION` in it when changing what it keeps. `public/manifest.webmanifest` describes the app, and `npm run icons` (`scripts/icons.mjs`) redraws the icons in `public/icons`. On `localhost:3000` the worker stays registered in the browser; another project served on that port still gets the network first, but if it is down it would show My Teacher's kept page (remove the worker under DevTools > Application > Service workers).
 - `npm test` runs end-to-end tests against a fake Ollama and with no AI at all, and runs the online version against a fake Supabase (`test/fake-supabase.js`).
 - `scripts/import-book.mjs` adds books from PDF, EPUB, notebook, reStructuredText, Markdown or HTML files.
 - `artifact/index.html` is the earlier single-page version that runs inside claude.ai.

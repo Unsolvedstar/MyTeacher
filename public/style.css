@@ -205,6 +205,7 @@ pre,.scroll{overflow-x:auto}
 .aibar{background:color-mix(in srgb,var(--yel) 18%,var(--panel));border-bottom:1px solid var(--yel);padding:10px max(5vw,16px);font-size:15px}
 .aibar code{background:var(--well);padding:1px 6px;border-radius:6px}
 .foot{color:var(--mute);font-size:13px;text-align:center;padding:24px 16px 32px}
+#install{padding-top:0;margin-top:-16px}
 /* today's plan */
 .today .th{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 16px;margin-bottom:12px}
 .today .th span{color:var(--mute);font-size:15px}

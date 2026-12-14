@@ -16,6 +16,7 @@
     "setup-supabase": "node scripts/setup-supabase.mjs",
     "push-to-supabase": "node scripts/push-to-supabase.mjs",
     "vendor": "node scripts/vendor.mjs",
+    "icons": "node scripts/icons.mjs",
     "postinstall": "node scripts/vendor.mjs",
     "build": "node scripts/vendor.mjs"
   },

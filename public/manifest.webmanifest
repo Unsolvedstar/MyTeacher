@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "My Teacher",
+  "short_name": "My Teacher",
+  "description": "A study companion for my BSc IT (Data Science) modules: a daily plan, a textbook reader and tutor, maths practice, quizzes and flashcards.",
+  "lang": "en",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0b0c",
+  "theme_color": "#0b0b0c",
+  "categories": ["education"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

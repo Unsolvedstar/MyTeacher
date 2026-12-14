@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Teacher</title>
-<link rel="icon" href="data:,">
+<meta name="description" content="A study companion for my BSc IT (Data Science) modules.">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;700&display=swap">
@@ -25,6 +29,7 @@
 <div id="aibar" class="aibar" hidden></div>
 <main id="app"><section class="band"><h1>My Teacher</h1><p class="lede">Loading your modules…</p></section></main>
 <p class="foot" id="foot"></p>
+<p class="foot" id="install" hidden><button type="button" class="link" id="installbtn">Install My Teacher as an app</button>: it opens in its own window, from your home screen or Start menu.</p>
 <div id="toast" role="status"></div>
 <noscript><p class="band">My Teacher needs JavaScript to run.</p></noscript>
 <script defer src="/vendor/katex/katex.min.js"></script>

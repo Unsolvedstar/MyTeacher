@@ -28,6 +28,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function setClub(club, save = true) {
   const c = club === 'chelsea' ? 'chelsea' : 'pirates';
   document.documentElement.dataset.theme = c;
+  // The colour of the phone's status bar, and of the window bar of the installed app.
+  $('meta[name=theme-color]')?.setAttribute('content', c === 'chelsea' ? '#021a42' : '#0b0b0c');
   if (save) try { localStorage.setItem('mt_theme', c); } catch {}
   document.querySelectorAll('[data-club]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.club === c));
 }
@@ -37,7 +39,12 @@ setClub(document.documentElement.dataset.theme, false);
 let toastT = 0;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 3500); }
 
-const noServer = () => (ONLINE ? 'Can’t reach My Teacher. Check your internet connection and try again.' : 'The My Teacher server is not running. Start it again with start.bat.');
+// A request that got no answer. The local server is plain http; the online
+// version is https (and the installed app can open it with no connection).
+const noServer = () =>
+  location.protocol === 'http:' ? 'The My Teacher server is not running. Start it again with start.bat.'
+  : navigator.onLine === false ? 'You’re offline. Connect to the internet and try again.'
+  : 'Can’t reach My Teacher. Check your internet connection and try again.';
 // A 401 from the online version means the sign-in has run out: show the sign-in form.
 function signedOut(res, data) {
   if (res.status !== 401 || !data?.login) return null;
@@ -80,7 +87,7 @@ const putCard = (c) => api('PUT', '/api/cards/' + c.id, c).catch((e) => toast(e.
 
 async function boot() {
   try {
-    [PRAC, PLAN, BOOKF] = await Promise.all([import('./practice.js'), import('./plan.js'), import('./books.js')]);
+    if (!PRAC) [PRAC, PLAN, BOOKF] = await Promise.all([import('./practice.js'), import('./plan.js'), import('./books.js')]);
   } catch {
     toast('Part of the app failed to load. Refresh the page.');
   }
@@ -90,13 +97,29 @@ async function boot() {
     $('#sync').textContent = ONLINE ? 'Saved online' : 'Saved on this computer';
     $('.timer').style.visibility = '';
   } catch (e) {
-    if (e.login) return;
-    $('#sync').textContent = e.message;
+    if (!e.login) notLoaded(e.message);
+    return;
   }
   ready = true;
   drawAi();
   route();
 }
+// The modules didn't load (offline, or the server is down). Show that rather
+// than an empty home screen: a change made there would be saved over the real data.
+function notLoaded(msg) {
+  $('#sync').textContent = navigator.onLine === false ? 'Offline' : 'Not loaded';
+  $('.timer').style.visibility = 'hidden';
+  app.innerHTML = `<section class="band" id="notloaded"><h1>My Teacher</h1><p class="lede">${esc(msg)}</p>
+   <p class="small">${navigator.onLine === false ? 'Your modules will load by themselves when you’re back online.' : ''}</p>
+   <button type="button" class="primary" id="reboot">Try again</button></section>`;
+}
+function retryBoot() {
+  if (!$('#notloaded')) return;
+  app.innerHTML = '<section class="band"><h1>My Teacher</h1><p class="lede">Loading your modules…</p></section>';
+  $('#sync').textContent = 'Loading…';
+  boot();
+}
+addEventListener('online', retryBoot);
 const AI_HELP = {
   online: 'Online version: there is no AI here, so the tutor quotes your textbook and quizzes are built from its sentences. For explained answers, run My Teacher on your computer with Ollama open.',
   'not-running': 'Textbook mode: the tutor quotes your textbook and quizzes are built from its sentences. For explained answers from a free AI on this computer, open <b>Ollama</b> from the Start menu, then press Check again.',
@@ -977,6 +1000,8 @@ document.addEventListener('click', (e) => {
   if (t.id === 'tbtn') return toggleTimer();
   if (t.id === 'aicheck') return checkAi();
   if (t.id === 'signout') return signOut();
+  if (t.id === 'reboot') return retryBoot();
+  if (t.id === 'installbtn') return install();
   if (t.dataset.club) return setClub(t.dataset.club);
   if (t.dataset.go) { tab = t.dataset.go; return; }
   // reader and textbooks
@@ -1164,6 +1189,21 @@ document.addEventListener('keydown', (e) => {
     if (m && $('#rview')) { e.preventDefault(); turn(m, RD.page + (e.key === 'ArrowLeft' ? -1 : 1)); }
   }
 });
+
+/* ---------- installing it as an app (sw.js, manifest.webmanifest) ---------- */
+// Service workers need https or localhost; elsewhere the app just isn't installable.
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+// Chrome and Edge offer to install it; Safari has no prompt (Share > Add to Home Screen).
+let installAsk = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installAsk = e; $('#install').hidden = false; });
+addEventListener('appinstalled', () => { installAsk = null; $('#install').hidden = true; });
+async function install() {
+  if (!installAsk) return;
+  const ask = installAsk;
+  installAsk = null;
+  $('#install').hidden = true;
+  await ask.prompt();
+}
 
 boot();
 }
