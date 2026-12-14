@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createApp } from '../lib/app.js';
 
 let server, base, dataDir;
@@ -53,12 +54,15 @@ test('the service worker is served, and every file it keeps at install exists', 
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /javascript/);
   const sw = await res.text();
-  const list = sw.match(/const PRECACHE = \[([\s\S]*?)\];/);
-  assert.ok(list, 'PRECACHE list');
-  const urls = [...list[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
-  assert.ok(urls.includes('/') && urls.includes('/app.js'));
+  // Run the worker's script with a stand-in for the browser, to read its lists.
+  const { PRECACHE, EXTRA } = vm.runInNewContext(`${sw}\n;({ PRECACHE, EXTRA })`, { self: { addEventListener() {}, location: { origin: base } } });
+  assert.ok(PRECACHE.includes('/') && PRECACHE.includes('/app.js') && PRECACHE.includes('/sync.js'));
   // One missing file and the browser refuses to install the worker.
-  for (const u of urls) assert.equal((await get(u)).status, 200, u);
-  // Data is never cached by the worker.
+  for (const u of PRECACHE) assert.equal((await get(u)).status, 200, u);
+  // These may fail without stopping the install, so a missing one would go unnoticed offline.
+  assert.ok(EXTRA.includes('/vendor/pdfjs/pdf.worker.min.mjs'));
+  for (const u of EXTRA) assert.equal((await get(u)).status, 200, u);
+  // Data is never cached by the worker, and books kept for offline survive its updates.
   assert.match(sw, /startsWith\('\/api\/'\)\) return;/);
+  assert.match(sw, /'mt-books'/);
 });

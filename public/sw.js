@@ -3,23 +3,31 @@
 // - The page, its scripts and the browser libraries come from the server
 //   whenever it answers, so a new version shows up straight away. A copy of
 //   each is kept here and used only when the server can't be reached.
-// - Data (everything under /api) never passes through here.
+// - Data (everything under /api) never passes through here: the page keeps its
+//   own copy (sync.js), and books kept for offline in the mt-books cache.
 // Raise VERSION when this file changes what it keeps: the old copies are then dropped.
 const VERSION = 1;
 const SHELL = `mt-shell-v${VERSION}`, FONTS = `mt-fonts-v${VERSION}`;
 // Kept as soon as the app is installed, so it opens offline from the start.
 const PRECACHE = [
-  '/', '/style.css', '/app.js', '/practice.js', '/plan.js', '/books.js', '/manifest.webmanifest', '/icons/icon.svg',
+  '/', '/style.css', '/app.js', '/practice.js', '/plan.js', '/books.js', '/sync.js', '/manifest.webmanifest', '/icons/icon.svg',
   '/vendor/katex/katex.min.css', '/vendor/katex/katex.min.js', '/vendor/katex/contrib/auto-render.min.js', '/vendor/mathjs/math.js',
 ];
-// Kept too, the first time they are used: KaTeX fonts, the PDF reader and the icons.
+// Fetched at install too, but the app still installs if one of them fails:
+// the PDF reader (for books kept for offline) and KaTeX's fonts (for maths).
+const FONT_FILES = ['AMS-Regular', 'Caligraphic-Bold', 'Caligraphic-Regular', 'Fraktur-Bold', 'Fraktur-Regular', 'Main-Bold', 'Main-BoldItalic', 'Main-Italic', 'Main-Regular', 'Math-BoldItalic', 'Math-Italic', 'SansSerif-Bold', 'SansSerif-Italic', 'SansSerif-Regular', 'Script-Regular', 'Size1-Regular', 'Size2-Regular', 'Size3-Regular', 'Size4-Regular', 'Typewriter-Regular'];
+const EXTRA = ['/vendor/pdfjs/pdf.min.mjs', '/vendor/pdfjs/pdf.worker.min.mjs', ...FONT_FILES.map((f) => `/vendor/katex/fonts/KaTeX_${f}.woff2`)];
+// Kept too, the first time they are used: anything else from vendor, and the icons.
 const keep = (p) => PRECACHE.includes(p) || p.startsWith('/vendor/') || p.startsWith('/icons/');
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches
       .open(SHELL)
-      .then((c) => c.addAll(PRECACHE.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(async (c) => {
+        await c.addAll(PRECACHE.map((u) => new Request(u, { cache: 'reload' })));
+        await Promise.allSettled(EXTRA.map((u) => c.add(new Request(u, { cache: 'reload' }))));
+      })
       .then(() => self.skipWaiting()),
   );
 });
@@ -28,7 +36,7 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('mt-') && k !== SHELL && k !== FONTS).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('mt-') && ![SHELL, FONTS, 'mt-books'].includes(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });

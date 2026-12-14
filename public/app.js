@@ -53,17 +53,20 @@ function signedOut(res, data) {
   e.login = true;
   return e;
 }
+// Errors carry .offline (no answer at all) or .status and .data (the server's answer).
 async function api(method, url, body) {
   let res;
   try {
     res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   } catch {
-    throw new Error(noServer());
+    throw Object.assign(new Error(noServer()), { offline: true });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw signedOut(res, data) || new Error(data.error || `Server error ${res.status}`);
+  if (!res.ok) throw Object.assign(signedOut(res, data) || new Error(data.error || `Server error ${res.status}`), { status: res.status, data });
   return data;
 }
+// No answer, or the server failed (e.g. it can't reach the database): worth trying again later.
+const unreachable = (e) => !!e.offline || e.status >= 500;
 // Read a streamed response of JSON lines.
 async function* lines(res) {
   const rd = res.body.getReader(), dec = new TextDecoder();
@@ -78,34 +81,196 @@ async function* lines(res) {
   if (buf.trim()) yield JSON.parse(buf);
 }
 
+/* ---------- data on this device, and sending changes ---------- */
+// The data last loaded is kept on this device (sync.js), so the app opens
+// with no connection too. Changes are made here first, then sent: the state
+// (modules, plan, study log…) as a whole, every other change as a request in
+// a queue. Both wait on this device while the server can't be reached.
+let SYNC = null, LOCAL = null; // sync.js, and its store on this device
+let BASE = null, SREV = null; // the state as the server last had it, and its version
+let DIRTY = false, OPS = []; // the state has changes to send; other changes to send, oldest first
+let OFFLINE = false, NETWHY = '', SYNCED_AT = 0; // the server can't be reached, why, and when data last came from it
+
+function keep() {
+  LOCAL?.set('copy', { owner: USER || 'local', user: USER, online: ONLINE, state: S, base: BASE, rev: SREV, dirty: DIRTY, ops: OPS, books: BOOKS, cards: CARDS, at: SYNCED_AT }).catch(() => {});
+}
 let saveT = 0;
 function saveState() {
+  DIRTY = true; drawSync();
   clearTimeout(saveT);
-  saveT = setTimeout(() => api('PUT', '/api/state', S).catch((e) => toast(e.message)), 400);
+  saveT = setTimeout(saveNow, 400);
 }
-const putCard = (c) => api('PUT', '/api/cards/' + c.id, c).catch((e) => toast(e.message));
+function saveNow() { clearTimeout(saveT); saveT = 0; keep(); kick(); }
+// A change for the server; a later change to the same thing replaces it.
+function send(method, url, body) {
+  OPS = OPS.filter((o) => o.url !== url);
+  OPS.push({ method, url, body });
+  keep(); drawSync(); kick();
+}
+const putCard = (c) => send('PUT', '/api/cards/' + c.id, c);
+const kick = () => (OFFLINE ? reconnect() : flush());
+
+// Sending and loading take turns (one lane), so fresh server data never
+// lands in the middle of a save. A call while one is waiting to start joins it.
+let lane = Promise.resolve(), flushQ = null, reconQ = null;
+const inLane = (fn) => { const p = lane.then(fn); lane = p.catch(() => {}); return p; };
+function flush() {
+  if (!ready) return Promise.resolve();
+  return (flushQ ??= inLane(() => { flushQ = null; return flushNow(); }));
+}
+// Send the changes that are waiting. If the server can't be reached they stay
+// on this device, and reconnect() sends them later.
+async function flushNow() {
+  try {
+    while (DIRTY || OPS.length) await (DIRTY ? pushState() : sendOp(OPS[0]));
+  } catch (e) {
+    if (e.login) return;
+    if (unreachable(e)) goOffline(e); else toast(e.message);
+  } finally {
+    keep(); drawSync();
+  }
+}
+async function pushState() {
+  for (let tries = 0; ; tries++) {
+    DIRTY = false;
+    const sent = JSON.parse(JSON.stringify(S));
+    try {
+      SREV = (await api('PUT', '/api/state', { state: sent, rev: SREV })).rev;
+      BASE = sent;
+      return;
+    } catch (e) {
+      DIRTY = true;
+      if (e.status === 409 && e.data?.state && tries < 3) {
+        // It changed on another device too: merge the two, then send that.
+        S = SYNC.mergeState(BASE ?? e.data.state, S, e.data.state);
+        BASE = e.data.state; SREV = e.data.rev;
+        route();
+        continue;
+      }
+      if (!e.login && !unreachable(e) && e.status !== 409) { DIRTY = false; toast(e.message); return; } // refused: don't send it again
+      throw e;
+    }
+  }
+}
+async function sendOp(o) {
+  try {
+    await api(o.method, o.url, o.body);
+  } catch (e) {
+    if (e.login || unreachable(e)) throw e;
+    toast(e.message); // refused (say, it was already deleted): drop it rather than retry forever
+  }
+  OPS = OPS.filter((x) => x !== o);
+}
+
+// Fresh data from the server, with this device's unsent changes laid over it.
+// Returns whether anything on screen changes.
+function takeServer(d) {
+  const before = [S, BOOKS, CARDS], aiWas = AI.available;
+  S = DIRTY ? SYNC.mergeState(BASE ?? d.state, S, d.state) : d.state;
+  BASE = d.state; SREV = d.rev;
+  ({ books: BOOKS, cards: CARDS } = SYNC.applyOps(d, OPS));
+  AI = d.ai; ONLINE = d.online; USER = d.user; SYNCED_AT = Date.now();
+  pruneKept();
+  keep();
+  return aiWas !== AI.available || !SYNC.same(before, [S, BOOKS, CARDS]);
+}
+
+let retryT = 0;
+function goOffline(e) {
+  NETWHY = !e.offline ? 'data' : location.protocol === 'http:' ? 'server' : 'net';
+  if (!OFFLINE) {
+    OFFLINE = true;
+    clearInterval(retryT);
+    retryT = setInterval(reconnect, 30000);
+    AI = { ...AI, available: false };
+  }
+  drawNet(); drawAi();
+}
+// Back online? Load what changed elsewhere meanwhile, then send what's waiting.
+function reconnect() {
+  if (!ready) return Promise.resolve();
+  return (reconQ ??= inLane(async () => {
+    reconQ = null;
+    try {
+      const d = await api('GET', '/api/bootstrap');
+      const waiting = DIRTY || OPS.length > 0, changed = takeServer(d);
+      if (OFFLINE) {
+        OFFLINE = false; clearInterval(retryT);
+        toast(waiting ? 'Back online: sending the changes you made offline.' : 'Back online.');
+      }
+      drawNet(); drawAi();
+      if (changed) route();
+    } catch (e) {
+      if (e.login) return;
+      if (unreachable(e)) goOffline(e); else toast(e.message);
+      return;
+    }
+    await flushNow();
+  }));
+}
+addEventListener('online', () => (ready ? reconnect() : retryBoot()));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { if (saveT) saveNow(); } // the app may be closed next
+  else if (OFFLINE) reconnect();
+});
+
+function drawSync() {
+  if (!ready) return;
+  const waiting = DIRTY || OPS.length > 0;
+  $('#sync').textContent = OFFLINE ? (waiting ? 'Offline · changes kept on this device' : 'Offline') : waiting ? 'Saving…' : ONLINE ? 'Saved online' : 'Saved on this computer';
+}
+function drawNet() {
+  const bar = $('#netbar');
+  bar.hidden = !OFFLINE;
+  if (OFFLINE) {
+    const why = NETWHY === 'server' ? 'The My Teacher server isn’t running (start it with start.bat).' : NETWHY === 'data' ? 'Your online data can’t be reached right now.' : 'You’re offline.';
+    const when = SYNCED_AT ? ` from ${new Date(SYNCED_AT).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+    bar.innerHTML = `${esc(why)} You’re using the copy kept on this device${esc(when)}. Your plan, flashcards, maths practice, the timer and books kept for offline all work, and your changes are sent when the connection is back. The tutor, quizzes and search need a connection. <button type="button" class="link" id="netretry">Try now</button>`;
+  }
+  drawSync();
+}
+
+// A GET whose last answer is kept on this device, for when the server can't be reached.
+async function apiKept(url) {
+  try {
+    const d = await api('GET', url);
+    LOCAL?.set('get:' + url, d).catch(() => {});
+    return d;
+  } catch (e) {
+    if (!unreachable(e)) throw e;
+    const d = await LOCAL?.get('get:' + url).catch(() => null);
+    if (d) return d;
+    throw e;
+  }
+}
 
 async function boot() {
   try {
-    if (!PRAC) [PRAC, PLAN, BOOKF] = await Promise.all([import('./practice.js'), import('./plan.js'), import('./books.js')]);
+    if (!PRAC) [PRAC, PLAN, BOOKF, SYNC] = await Promise.all([import('./practice.js'), import('./plan.js'), import('./books.js'), import('./sync.js')]);
   } catch {
     toast('Part of the app failed to load. Refresh the page.');
   }
+  LOCAL ??= SYNC?.localStore();
+  // What this device kept last time: used if the server can't be reached, and
+  // any changes in it that weren't sent yet are sent either way.
+  const copy = await LOCAL?.get('copy').catch(() => null);
+  if (copy) ({ state: S, base: BASE, rev: SREV, dirty: DIRTY, ops: OPS, books: BOOKS, cards: CARDS, user: USER, online: ONLINE, at: SYNCED_AT } = copy);
   try {
     const d = await api('GET', '/api/bootstrap');
-    S = d.state; BOOKS = d.books; CARDS = d.cards; AI = d.ai; ONLINE = d.online; USER = d.user;
-    $('#sync').textContent = ONLINE ? 'Saved online' : 'Saved on this computer';
-    $('.timer').style.visibility = '';
+    if (copy && copy.owner !== (d.user || 'local')) { DIRTY = false; OPS = []; } // another account's changes: not for this one
+    takeServer(d);
   } catch (e) {
-    if (!e.login) notLoaded(e.message);
-    return;
+    if (e.login) return;
+    if (!copy || !unreachable(e)) return notLoaded(e.message);
+    goOffline(e);
   }
   ready = true;
-  drawAi();
-  route();
+  $('.timer').style.visibility = '';
+  drawAi(); drawNet(); route();
+  if (!OFFLINE && (DIRTY || OPS.length)) flush();
 }
-// The modules didn't load (offline, or the server is down). Show that rather
-// than an empty home screen: a change made there would be saved over the real data.
+// Nothing kept on this device and no server: show that rather than an empty
+// home screen, where a change would be saved over the real data.
 function notLoaded(msg) {
   $('#sync').textContent = navigator.onLine === false ? 'Offline' : 'Not loaded';
   $('.timer').style.visibility = 'hidden';
@@ -119,7 +284,6 @@ function retryBoot() {
   $('#sync').textContent = 'Loading…';
   boot();
 }
-addEventListener('online', retryBoot);
 const AI_HELP = {
   online: 'Online version: there is no AI here, so the tutor quotes your textbook and quizzes are built from its sentences. For explained answers, run My Teacher on your computer with Ollama open.',
   'not-running': 'Textbook mode: the tutor quotes your textbook and quizzes are built from its sentences. For explained answers from a free AI on this computer, open <b>Ollama</b> from the Start menu, then press Check again.',
@@ -128,7 +292,7 @@ const AI_HELP = {
 };
 function drawAi() {
   const bar = $('#aibar');
-  bar.hidden = AI.available;
+  bar.hidden = AI.available || OFFLINE; // offline, the offline bar says it all
   if (!AI.available) bar.innerHTML = AI.reason === 'online' ? AI_HELP.online : `${AI_HELP[AI.reason] || AI_HELP['not-running']} <button type="button" class="link" id="aicheck">Check again</button>`;
   const where = ONLINE ? 'Your data is kept in your own Supabase database.' : 'Your data stays in the app\'s data folder.';
   $('#foot').innerHTML = esc(AI.available
@@ -165,9 +329,18 @@ async function signIn() {
     btn.disabled = false; $('#lerr').textContent = e.message;
   }
 }
+// Signing out needs the server (it ends the session) and sends any waiting
+// changes first, then removes everything this device kept of the account.
 async function signOut() {
-  await api('POST', '/api/logout').catch(() => {});
-  S = { modules: [], log: {}, mins: {} }; BOOKS = []; CARDS = []; USER = null; RD = null;
+  if (saveT) saveNow();
+  if (!OFFLINE) await flush();
+  if (OFFLINE || DIRTY || OPS.length) { toast(OFFLINE ? 'Connect to the internet to sign out.' : 'Some changes haven’t been sent yet. Try signing out again in a moment.'); return; }
+  try { await api('POST', '/api/logout'); } catch (e) { if (!e.login) { toast(e.message); return; } }
+  await LOCAL?.clear().catch(() => {});
+  await globalThis.caches?.delete(BOOKS_CACHE).catch(() => {});
+  for (const k of Object.keys(KEPT)) delete KEPT[k];
+  LS.set('mt_kept', KEPT);
+  S = { modules: [], log: {}, mins: {} }; BOOKS = []; CARDS = []; USER = null; RD = null; BASE = null; SREV = null;
   for (const k of Object.keys(CHAT)) delete CHAT[k];
   closePdfs();
   showLogin();
@@ -426,7 +599,7 @@ function starter(m) {
 async function loadChat(m) {
   if (CHAT[m.id]) return;
   CHAT[m.id] = [];
-  try { CHAT[m.id] = (await api('GET', '/api/chat/' + m.id)).chat; } catch {}
+  try { CHAT[m.id] = (await apiKept('/api/chat/' + m.id)).chat; } catch {}
   if (cur() === m && tab === 'tutor' && !ctl) redrawChat(m);
 }
 function paneTutor(m, p) {
@@ -488,7 +661,7 @@ async function ask(m, text, file) {
       else if (ev.type === 'error') ai.err = ev.message;
     }
   } catch (e) {
-    ai.err = e.name === 'AbortError' ? 'Stopped.' : e.message === 'Failed to fetch' ? noServer() : e.message;
+    ai.err = e.name === 'AbortError' ? 'Stopped.' : e instanceof TypeError ? noServer() : e.message; // TypeError: no answer from the server
   }
   ai.live = false; ctl = null;
   redrawChat(m);
@@ -523,8 +696,11 @@ function openPdf(b) {
   const failed = new Promise((_, no) => { fail = no; });
   failed.catch(() => {});
   const getBlock = async (i) => {
+    const url = blockUrl(b, i);
+    const kept = await globalThis.caches?.match(url, { cacheName: BOOKS_CACHE }).catch(() => null);
+    if (kept) return kept.arrayBuffer();
     let res;
-    try { res = await fetch(`/api/books/${b.id}/pdf/${b.pdf.v}/${i}`); } catch { throw new Error(noServer()); }
+    try { res = await fetch(url); } catch { throw new Error(canKeep() && !isKept(b) ? 'This part of the book isn’t on this device. To read it offline, choose “Keep for offline” for the book in the Textbooks tab while you’re connected.' : noServer()); }
     if (!res.ok) { const d = await res.json().catch(() => ({})); throw signedOut(res, d) || new Error(d.error || `Server error ${res.status}`); }
     return res.arrayBuffer();
   };
@@ -535,6 +711,78 @@ function openPdf(b) {
   PDFDOC = entry;
   return entry;
 }
+/* books kept on this device, for reading offline (online version only) */
+// A PDF's blocks go in the browser's cache; a book without a PDF keeps its
+// pages' text on this device, under the same keys the reader asks apiKept for.
+const BOOKS_CACHE = 'mt-books'; // the service worker leaves this cache alone
+const KEPT = LS.get('mt_kept', {}); // bookId -> the PDF version kept, or 'text'
+const canKeep = () => ONLINE && !!globalThis.caches && !!LOCAL;
+const isKept = (b) => KEPT[b.id] === (b.pdf ? b.pdf.v : 'text');
+const blockUrl = (b, i) => `/api/books/${b.id}/pdf/${b.pdf.v}/${i}`;
+let keeping = null; // {id, f}: the book being saved, and how far it got (0 to 1)
+async function keepBook(m, b) {
+  if (keeping) return toast('One book at a time: wait for the other one to finish.');
+  keeping = { id: b.id, f: 0 };
+  paneRefresh(m, 'books');
+  navigator.storage?.persist?.().catch(() => {}); // ask the browser not to clear it when space runs low
+  const step = (f) => { keeping.f = f; const el = $(`[data-keeping="${b.id}"]`); if (el) el.textContent = `Saving for offline… ${Math.round(f * 100)}%`; };
+  try {
+    if (b.pdf) {
+      const cache = await caches.open(BOOKS_CACHE), n = Math.ceil(b.pdf.size / b.pdf.bs);
+      let next = 0, done = 0;
+      // Four blocks at a time. Blocks already here (an earlier try) are skipped.
+      const worker = async () => {
+        try {
+          while (next < n) {
+            const url = blockUrl(b, next++);
+            if (!(await cache.match(url))) {
+              let res;
+              try { res = await fetch(url); } catch { throw new Error(noServer()); }
+              if (!res.ok) { const d = await res.json().catch(() => ({})); throw signedOut(res, d) || new Error(d.error || `Server error ${res.status}`); }
+              await cache.put(url, res);
+            }
+            step(++done / n);
+          }
+        } catch (e) { next = n; throw e; }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+    } else {
+      for (let from = 1; from <= b.pages; from += 10) {
+        const { pages } = await api('GET', `/api/books/${b.id}/text?from=${from}&to=${Math.min(b.pages, from + 9)}`);
+        await Promise.all(pages.map((p) => LOCAL.set(`get:/api/books/${b.id}/text?from=${p.page}&to=${p.page}`, { pages: [p] })));
+        step(Math.min(1, (from + 9) / b.pages));
+      }
+    }
+    KEPT[b.id] = b.pdf ? b.pdf.v : 'text'; LS.set('mt_kept', KEPT);
+    toast(`“${b.title}” is kept on this device for reading offline.`);
+  } catch (e) {
+    if (!e.login) toast(e.name === 'QuotaExceededError' ? 'There isn’t enough space on this device for this book.' : `Not finished: ${e.message} Try again to carry on where it stopped.`);
+  } finally {
+    keeping = null;
+    paneRefresh(m, 'books');
+  }
+}
+async function dropKept(id) {
+  delete KEPT[id]; LS.set('mt_kept', KEPT);
+  const cache = await globalThis.caches?.open(BOOKS_CACHE).catch(() => null);
+  if (cache) for (const r of await cache.keys()) if (new URL(r.url).pathname.startsWith(`/api/books/${id}/`)) await cache.delete(r);
+  await LOCAL?.delPrefix(`get:/api/books/${id}/`).catch(() => {});
+}
+// Books removed, or given a new PDF, since they were kept: free the space.
+function pruneKept() {
+  for (const id of Object.keys(KEPT)) {
+    const b = BOOKS.find((x) => x.id === id);
+    if (!b || !isKept(b)) dropKept(id);
+  }
+}
+function keepButton(b) {
+  if (!canKeep()) return '';
+  const id = esc(b.id);
+  if (keeping?.id === b.id) return `<span class="small" data-keeping="${id}" aria-live="polite">Saving for offline… ${Math.round(keeping.f * 100)}%</span>`;
+  if (isKept(b)) return `<button type="button" class="ghost" data-unkeep="${id}">Don’t keep offline</button>`;
+  return `<button type="button" class="ghost" data-keep="${id}">Keep for offline${b.pdf ? ` (${Math.max(1, Math.round(b.pdf.size / 1048576))} MB)` : ''}</button>`;
+}
+
 function readerBook(m) {
   const bs = PLAN.moduleBooks(S, BOOKS, m.id);
   if (!bs.length) return null;
@@ -602,7 +850,7 @@ async function drawPage(b) {
       el.replaceChildren(c);
     } else {
       el.innerHTML = '<p class="muted rload">Loading the page…</p>';
-      const { pages } = await api('GET', `/api/books/${b.id}/text?from=${n}&to=${n}`);
+      const { pages } = await apiKept(`/api/books/${b.id}/text?from=${n}&to=${n}`);
       if (stale()) return;
       const t = pages[0]?.text?.trim();
       el.innerHTML = t ? `<div class="md">${md(t.replace(/\$/g, '＄'))}</div>` : '<p class="muted">This page has no text: it may be a picture or a blank page.</p>';
@@ -790,7 +1038,7 @@ async function genCards(m, topic, source) {
   if (msg) msg.textContent = source === 'ai' ? 'The local AI is writing cards… this can take a minute or two.' : 'Building cards…';
   try {
     const { cards, note } = await api('POST', '/api/cards/generate', { moduleId: m.id, topic, source });
-    CARDS.push(...cards); REV = null;
+    CARDS.push(...cards); REV = null; keep();
     toast(note || `Added ${cards.length} cards`);
     paneRefresh(m, 'cards');
   } catch (e) {
@@ -816,8 +1064,8 @@ function paneBooks(m, p) {
 }
 function bookItem(b, i) {
   const ch = PLAN.pickedChapters(S, b), on = ch.filter((c) => c.on).length, id = esc(b.id);
-  return `<li><div class="bh"><b>${esc(b.title)}</b><span>${esc(b.pages)} pages · ${b.pdf ? 'PDF attached' : 'text only'}</span></div>
-  <div class="row bact"><button type="button" data-read="${id}">Read</button>${i ? `<button type="button" class="ghost" data-up="${id}" aria-label="Read ${esc(b.title)} earlier">Move up</button>` : ''}<button type="button" class="ghost" data-delbook="${id}">Remove</button></div>
+  return `<li><div class="bh"><b>${esc(b.title)}</b><span>${esc(b.pages)} pages · ${b.pdf ? 'PDF attached' : 'text only'}${canKeep() && isKept(b) ? ' · kept on this device' : ''}</span></div>
+  <div class="row bact"><button type="button" data-read="${id}">Read</button>${i ? `<button type="button" class="ghost" data-up="${id}" aria-label="Read ${esc(b.title)} earlier">Move up</button>` : ''}${keepButton(b)}<button type="button" class="ghost" data-delbook="${id}">Remove</button></div>
   ${ch.length ? `<details class="chap"><summary>Chapters in your plan: <span data-chapn="${id}">${on} of ${ch.length}</span></summary>
    <p class="small">Untick the chapters that aren’t in your exam (your module guide lists what’s examinable). The daily plan skips them.</p>
    <div class="row"><button type="button" class="ghost" data-chapall="${id}">Tick all</button><button type="button" class="ghost" data-chapnone="${id}">Untick all</button></div>
@@ -1001,6 +1249,9 @@ document.addEventListener('click', (e) => {
   if (t.id === 'aicheck') return checkAi();
   if (t.id === 'signout') return signOut();
   if (t.id === 'reboot') return retryBoot();
+  if (t.id === 'netretry') return reconnect();
+  if (t.dataset.keep && m) { const b = BOOKS.find((x) => x.id === t.dataset.keep); return b && keepBook(m, b); }
+  if (t.dataset.unkeep && m) return dropKept(t.dataset.unkeep).then(() => { paneRefresh(m, 'books'); toast('Removed from this device. It can still be read online.'); });
   if (t.id === 'installbtn') return install();
   if (t.dataset.club) return setClub(t.dataset.club);
   if (t.dataset.go) { tab = t.dataset.go; return; }
@@ -1058,7 +1309,7 @@ document.addEventListener('click', (e) => {
   }
   if (t.dataset.preset) { const q = $('#q'); q.value = PRESETS[+t.dataset.preset][1]; q.focus(); q.setSelectionRange(q.value.length, q.value.length); return; }
   if (t.dataset.q && m && !ctl) return ask(m, t.dataset.q, null);
-  if (t.id === 'clearchat' && m) { if (!arm(t)) return; CHAT[m.id] = []; api('DELETE', '/api/chat/' + m.id).catch((er) => toast(er.message)); return drawPane(m); }
+  if (t.id === 'clearchat' && m) { if (!arm(t)) return; CHAT[m.id] = []; send('DELETE', '/api/chat/' + m.id); LOCAL?.set('get:/api/chat/' + m.id, { chat: [] }).catch(() => {}); return drawPane(m); }
   if (t.id === 'stop') return ctl?.abort();
   if (t.dataset.qi && m) {
     const Q = QUIZ[m.id]; Q.picks[+t.dataset.qi] = +t.dataset.oj;
@@ -1084,7 +1335,7 @@ document.addEventListener('click', (e) => {
     if (tb) tb.textContent = `Flashcards (${dueCards(m.id).length} due)`;
     return;
   }
-  if (t.dataset.delcard && m) { if (!arm(t)) return; const id = t.dataset.delcard; CARDS = CARDS.filter((c) => c.id !== id); api('DELETE', '/api/cards/' + id).catch((er) => toast(er.message)); return drawPane(m); }
+  if (t.dataset.delcard && m) { if (!arm(t)) return; const id = t.dataset.delcard; CARDS = CARDS.filter((c) => c.id !== id); send('DELETE', '/api/cards/' + id); return drawPane(m); }
   if (t.dataset.delbook && m) {
     if (!arm(t)) return;
     const id = t.dataset.delbook;
@@ -1094,17 +1345,18 @@ document.addEventListener('click', (e) => {
     if (RD?.bookId === id) RD = null;
     if (PDFDOC?.key.startsWith(id + ':')) closePdfs();
     refreshPlan(true); saveState();
-    api('DELETE', '/api/books/' + id).catch((er) => toast(er.message));
+    send('DELETE', '/api/books/' + id); dropKept(id);
     return route();
   }
   if (t.dataset.delmod) {
     if (!arm(t)) return;
     const id = t.dataset.delmod;
+    BOOKS.filter((b) => b.moduleId === id).forEach((b) => dropKept(b.id));
     S.modules = S.modules.filter((x) => x.id !== id);
     CARDS = CARDS.filter((c) => c.moduleId !== id); BOOKS = BOOKS.filter((b) => b.moduleId !== id); delete CHAT[id];
     S.dates = S.dates.filter((d) => d.moduleId !== id); delete S.read[id];
     if (S.plan) S.plan.tasks = S.plan.tasks.filter((k) => k.mid !== id);
-    saveState(); api('DELETE', `/api/modules/${id}/data`).catch((er) => toast(er.message));
+    saveState(); send('DELETE', `/api/modules/${id}/data`); LOCAL?.set('get:/api/chat/' + id, { chat: [] }).catch(() => {});
     route(); $('.edit')?.setAttribute('open', '');
   }
 });

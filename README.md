@@ -12,7 +12,7 @@ A study companion for my remaining BSc IT (Data Science) modules. It runs on my 
 - **Textbook search** across the PDFs I add to each module.
 - **A study timer and log** that shows minutes per day for the last 15 weeks.
 - **Orlando Pirates or Chelsea colours**: tap the skull-and-crossbones or the lion badge at the top left. The badges are my own drawings in the clubs' spirit, not the official crests.
-- **An app on my phone or laptop**: it installs from the browser and opens in its own window. See [Installing it as an app](#installing-it-as-an-app).
+- **An app on my phone or laptop that also works offline**: it installs from the browser, opens in its own window, and keeps working with no connection. See [Installing it as an app](#installing-it-as-an-app) and [Studying offline](#studying-offline).
 
 ## Start it
 
@@ -175,13 +175,23 @@ My Teacher can be installed (it is a progressive web app), so it gets an icon on
 - **iPhone (Safari):** open the online version, tap **Share**, then **Add to Home Screen**.
 - **The local version** at http://localhost:3000 installs the same way on this computer, but `start.bat` still has to be running when I open it.
 
-With no connection the app still opens, but it says it's offline and shows a **Try again** button. My modules, cards and books live on the server, so they load once the connection is back (the online version retries by itself). Until they have loaded there is nothing to change, so an empty screen can never be saved over my real data. If the connection drops in the middle of studying, a change that can't be saved shows a message, as before.
+## Studying offline
+
+The app keeps a copy of my modules, plan, study log and flashcards on the device each time it loads them, so it opens with no connection too. A bar at the top says I'm offline and when the copy is from.
+
+- **Works offline:** today's plan, the route map, flashcard reviews and adding cards, maths practice, the study timer and log, test dates and the module list, and reading any book I've kept for offline.
+- **Needs a connection:** the tutor, quizzes, search, making cards from the textbook, and adding books.
+- **Keeping a book for offline:** in a module's **Textbooks** tab, tap **Keep for offline** under the book while connected (it shows the size; maths books are 50 to 60 MB). **Don't keep offline** frees the space again. If the download stops, tapping it again carries on where it stopped.
+- **Changes made offline** are saved on the device and sent when the connection is back. The bar at the top shows "Offline · changes kept on this device" until then. If I also studied on another device meanwhile, both sets of changes are kept: study minutes and practice counts are added together, ticked plan tasks stay ticked, and modules, dates and cards changed on either side are all kept. If the same setting was changed differently on both, the device that was offline wins.
+- **Signing out** needs a connection, so nothing waiting to be sent is lost. It removes everything the app kept on that device, including books kept for offline.
+
+If the app has never loaded my data on a device, it can't open offline there yet: it shows **Try again** instead of an empty screen, so nothing can be saved over my real data.
 
 ## Where things are stored
 
 Without Supabase settings, everything stays in the `data` folder next to the app: progress, flashcards, chats, the text taken from each textbook, and each textbook's PDF (in `data/files`, in blocks). Back up that folder to keep my progress. Nothing leaves this computer.
 
-With Supabase settings, the same things live in my Supabase project instead, readable only after signing in to my account; the PDFs are in a private Storage bucket. The sign-in is kept in a cookie the page's scripts can't read, and the Supabase keys stay on the server: the browser fetches PDF blocks through the app, never from Supabase directly.
+With Supabase settings, the same things live in my Supabase project instead, readable only after signing in to my account; the PDFs are in a private Storage bucket. The sign-in is kept in a cookie the page's scripts can't read, and the Supabase keys stay on the server: the browser fetches PDF blocks through the app, never from Supabase directly. Each device I use also keeps its own copy of my data, and of any books I keep for offline, in the browser's storage so the app works offline (see [Studying offline](#studying-offline)). Signing out removes that copy.
 
 ## For developers
 
@@ -190,7 +200,7 @@ With Supabase settings, the same things live in my Supabase project instead, rea
 - `lib/supabase.js` is the Supabase store with the same methods as the file store. It calls Supabase's REST and Storage APIs with plain `fetch`, as the signed-in user, so row level security applies; textbook search is the `search_pages` Postgres function, and PDFs are blocks under `books/<user id>/<book id>/<version>/` in Storage. `lib/auth.js` handles sign-in with HttpOnly cookies and refreshes tokens. The tables and security rules are in `supabase/schema.sql`.
 - `scripts/vendor.mjs` copies KaTeX, math.js and pdf.js into `public/vendor` after `npm install`, because Vercel only serves the `public` folder. `scripts/setup-supabase.mjs` sets up the Supabase project through the Management API (project, schema, sign-up setting, keys, account), and `scripts/push-to-supabase.mjs` copies the `data` folder into Supabase.
 - `public/` is the browser interface: plain HTML, CSS and JavaScript, with maths rendered by KaTeX.
-- `public/sw.js` is the service worker that makes it installable. It fetches the page, scripts and libraries from the server first and falls back to its kept copy only when the server can't be reached, so a deploy shows up straight away. It never touches `/api`. Raise `VERSION` in it when changing what it keeps. `public/manifest.webmanifest` describes the app, and `npm run icons` (`scripts/icons.mjs`) redraws the icons in `public/icons`. On `localhost:3000` the worker stays registered in the browser; another project served on that port still gets the network first, but if it is down it would show My Teacher's kept page (remove the worker under DevTools > Application > Service workers).
+- `public/sw.js` is the service worker that makes it installable. It fetches the page, scripts and libraries from the server first and falls back to its kept copy only when the server can't be reached, so a deploy shows up straight away. It never touches `/api`, and it also keeps pdf.js and the KaTeX fonts so the reader and maths work offline. Raise `VERSION` in it when changing what it keeps. `public/sync.js` keeps the offline copy in IndexedDB, merges changes (`mergeState`: a three-way merge where study minutes and practice counts add up, and lists with ids merge item by item) and lays unsent changes over fresh server data. Saving the state sends `{state, rev}`: if the state changed elsewhere since `rev`, the server answers 409 with the current state, and the page merges and sends again. Books kept for offline are in the browser cache `mt-books` (PDF blocks) or IndexedDB (text pages). `public/manifest.webmanifest` describes the app, and `npm run icons` (`scripts/icons.mjs`) redraws the icons in `public/icons`. On `localhost:3000` the worker stays registered in the browser; another project served on that port still gets the network first, but if it is down it would show My Teacher's kept page (remove the worker under DevTools > Application > Service workers).
 - `npm test` runs end-to-end tests against a fake Ollama and with no AI at all, and runs the online version against a fake Supabase (`test/fake-supabase.js`).
 - `scripts/import-book.mjs` adds books from PDF, EPUB, notebook, reStructuredText, Markdown or HTML files.
 - `artifact/index.html` is the earlier single-page version that runs inside claude.ai.
